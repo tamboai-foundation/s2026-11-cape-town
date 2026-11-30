@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:ngoma/core/platform/social/social_bridge.dart';
 import 'package:ngoma_design/ngoma_design.dart';
 

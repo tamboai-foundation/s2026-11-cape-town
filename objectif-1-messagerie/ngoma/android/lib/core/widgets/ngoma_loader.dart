@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:ngoma_design/ngoma_design.dart';
 
 /// The small loading mark used inside buttons and next to fields. Not a

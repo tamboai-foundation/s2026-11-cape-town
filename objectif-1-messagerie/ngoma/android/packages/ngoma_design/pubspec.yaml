@@ -12,6 +12,7 @@ dependencies:
   flutter:
     sdk: flutter
   lucide_icons_flutter: ^3.1.12
+  material_ui: ^1.11.1
 
 dev_dependencies:
   flutter_lints: ^6.0.0
