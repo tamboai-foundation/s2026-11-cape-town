@@ -3,7 +3,7 @@ import 'package:ngoma/core/widgets/ngoma_loading_state.dart';
 import 'dart:io';
 
 import 'package:audioplayers/audioplayers.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:ngoma/core/widgets/ngoma_tappable.dart';
 import 'package:ngoma/core/widgets/ngoma_image.dart';
 import 'package:ngoma/core/formatting/duration_format.dart';

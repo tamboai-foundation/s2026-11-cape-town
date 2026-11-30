@@ -1,6 +1,6 @@
 import 'package:ngoma/core/widgets/ngoma_draggable_sheet.dart';
 import 'package:ngoma/core/widgets/ngoma_search_input.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:ngoma/core/widgets/ngoma_loading_state.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';

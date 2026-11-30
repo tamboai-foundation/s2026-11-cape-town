@@ -1,5 +1,5 @@
-import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
-import 'package:flutter/material.dart';
+import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoPageTransitionsBuilder;
+import 'package:material_ui/material_ui.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:flutter/services.dart';
 import 'package:ngoma_design/ngoma_design.dart';
@@ -246,8 +246,7 @@ class AppTheme {
     color: color,
   );
 
-  static TextTheme textTheme(TextTheme base) =>
-      NgomaType.applyTo(GoogleFonts.getTextTheme(globalFontFamily, base));
+  static TextTheme textTheme(TextTheme base) => NgomaType.applyTo(base);
 
   // ─── Status ─────────────────────────────────────────────────────────────
   static const Color success = NgomaColors.positive;

@@ -4,7 +4,7 @@ import 'dart:async';
 import 'package:ngoma/core/widgets/ngoma_list.dart';
 import 'package:ngoma/core/widgets/ngoma_loading_state.dart';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:ngoma/core/widgets/ngoma_segmented_control.dart';
 import 'package:ngoma/core/widgets/ngoma_image.dart';
 import 'package:flutter/services.dart';

@@ -1,6 +1,6 @@
 import 'dart:math' as math;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// The only glyphs that may be drawn filled.
 enum NgomaStateGlyph { star, bookmark, heart }

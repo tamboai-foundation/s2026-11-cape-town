@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// The single type scale of NGoma. Nothing smaller than 12 px is allowed:
 /// the app is used outdoors, on mid-range phones, by every generation.

@@ -1,5 +1,5 @@
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'message_card_view.dart';
 import 'poll_post_parts.dart';
 import 'messaging_service_style.dart';
