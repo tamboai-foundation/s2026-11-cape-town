@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Marque NGoma : le nom en rouge de la charte, comme sur les modèles Web,
 /// Windows et Linux (24/11/2026 : plus de logo « W » de NGoma dans le

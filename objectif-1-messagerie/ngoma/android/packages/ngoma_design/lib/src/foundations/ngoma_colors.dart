@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// NGoma colour tokens — direction « Apple moderne » chosen on 2026-09-27
 /// (docs/design/CHARTE_NGOMA.md): clean, premium, timeless.

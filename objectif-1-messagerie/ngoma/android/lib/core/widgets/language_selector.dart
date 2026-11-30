@@ -1,5 +1,5 @@
 import 'package:ngoma/core/widgets/ngoma_choice.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'ngoma_min_size.dart';
 import 'package:ngoma_design/ngoma_design.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';

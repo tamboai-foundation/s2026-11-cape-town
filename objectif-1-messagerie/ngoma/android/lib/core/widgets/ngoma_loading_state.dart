@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:ngoma_design/ngoma_design.dart';
 
 /// Layout placeholder while real data is loading, never a simulated result.

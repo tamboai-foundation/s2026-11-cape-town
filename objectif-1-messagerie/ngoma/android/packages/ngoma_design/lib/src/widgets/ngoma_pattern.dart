@@ -1,6 +1,6 @@
 import 'dart:math' as math;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Discreet geometric pattern inspired by woven textiles (rows of diamonds
 /// and chevrons). Used only on brand hero headers, white at low opacity.
