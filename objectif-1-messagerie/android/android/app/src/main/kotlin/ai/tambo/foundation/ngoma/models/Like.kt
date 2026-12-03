@@ -1,0 +1,24 @@
+package ai.tambo.foundation.ngoma.models
+
+import ai.tambo.tmodeler.field.advanced.ModelField
+import ai.tambo.tmodeler.field.advanced.TimeField
+import ai.tambo.tmodeler.model.TMignore
+import ai.tambo.tmodeler.model.TModel
+import ai.tambo.tmodeler.ms.Tms
+
+class Like : TModel<Like>() {
+
+    var user = ModelField(User::class)
+    var publication = ModelField(Publication::class).nullable()
+    var comment = ModelField(Comment::class).nullable()
+    var createdAt = TimeField()
+
+    @TMignore var user_ by user
+    @TMignore var publication_ by publication
+    @TMignore var comment_ by comment
+    @TMignore var createdAt_ by createdAt
+
+    companion object {
+        val tms by lazy { Tms(Like::class) }
+    }
+}
