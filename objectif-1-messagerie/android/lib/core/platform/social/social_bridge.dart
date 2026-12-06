@@ -1,15 +1,14 @@
-﻿import 'package:flutter/foundation.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:ngoma/core/providers/user_provider.dart';
 
-import 'social_bridge_mock.dart';
+import 'social_bridge_native.dart';
 import 'social_models.dart';
 
 export 'social_models.dart';
 
 /// Interface UI <-> TModeler : gestion des utilisateurs (M1 SI, module 1).
 /// Lectures synchrones + `Listenable` : l'écran se reconstruit quand les données changent.
-/// Remplacer le mock par une implémentation qui s'appuie sur vos modèles TModeler.
 abstract class UsersBridge implements Listenable {
   /// Utilisateur connecté.
   SocialUser get me;
@@ -39,11 +38,19 @@ abstract class VideoBridge implements Listenable {
   void toggleCommentLike(int commentId);
 }
 
-// Point de bascule mock -> TModeler : remplacer ces deux providers par des implémentations TModeler.
+final socialNativeStoreProvider = Provider<SocialNativeStore>((ref) {
+  ref.watch(userProvider.select((u) => (u.id, u.isAuthenticated)));
+  final store = SocialNativeStore(
+    meName: () => ref.read(userProvider).fullName,
+  );
+  ref.onDispose(store.dispose);
+  return store;
+});
+
 final usersBridgeProvider = Provider<UsersBridge>(
-  (ref) => UsersBridgeMock(meName: () => ref.read(userProvider).fullName),
+  (ref) => UsersBridgeNative(ref.watch(socialNativeStoreProvider)),
 );
 
 final videoBridgeProvider = Provider<VideoBridge>(
-  (ref) => VideoBridgeMock(),
+  (ref) => VideoBridgeNative(ref.watch(socialNativeStoreProvider)),
 );
