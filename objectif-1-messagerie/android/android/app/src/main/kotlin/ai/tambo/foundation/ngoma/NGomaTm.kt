@@ -7,21 +7,43 @@ import ai.tambo.foundation.ngoma.models.Message
 import ai.tambo.foundation.ngoma.models.Note
 import ai.tambo.foundation.ngoma.models.Publication
 import ai.tambo.foundation.ngoma.models.Reaction
+import ai.tambo.foundation.ngoma.models.Session
 import ai.tambo.foundation.ngoma.models.User
 import ai.tambo.tmodeler.db.Tcontext
 import ai.tambo.tmodeler.db.Tdb
+import ai.tambo.tmodeler.extension.synchronization.core.TServerConfigBase
+import ai.tambo.tmodeler.field.operation.eq
 import ai.tambo.tmodeler.modeler.TModeler
+import ai.tambo.tmodeler.ms.ext.all
+import ai.tambo.tmodeler.ms.ext.build
+import ai.tambo.tmodeler.ms.ext.delete
+import ai.tambo.tmodeler.ms.ext.filter
+import ai.tambo.tmodeler.ms.ext.lazy
+import ai.tambo.tmodeler.ms.ext.save
+import ai.tambo.tmodeler.scheduler.TGate
+import ai.tambo.tmodeler.scheduler.TmsScope
 import android.app.Application
+import kotlinx.datetime.Clock
+import kotlinx.datetime.Instant
+import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toInstant
+import kotlinx.datetime.toLocalDateTime
+import java.security.SecureRandom
+import java.util.Base64
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
 
 /**
  * TModeler initialisation (Maven Central: co.tamboai:TModeler).
- * Local SQLite only: the UI currently talks to mocks (see README.md).
+ * Local SQLite persistence for Users, Messaging, and Publications.
  */
 object NGomaTm {
     /** Increment to restart every device from an empty database. */
-    const val DB_VERSION = 2
+    const val DB_VERSION = 3
 
     private var started = false
+    private val random = SecureRandom()
 
     @Synchronized
     fun start(app: Application) {
@@ -36,17 +58,198 @@ object NGomaTm {
                     .context(Tcontext(app))
                     .dbDir("db/")
                     .dbName("ngoma-$DB_VERSION")
+                    .server(TServerConfigBase())
                     .accept(Note().clazz().getPackage())
                     .start()!!
             )
 
         Note.tms.commit()
         User.tms.commit()
+        Session.tms.commit()
         Conversation.tms.commit()
         Message.tms.commit()
         Reaction.tms.commit()
         Publication.tms.commit()
         Comment.tms.commit()
         Like.tms.commit()
+
+        TGate.data {
+            seedStarterDataIfEmpty()
+        }
+    }
+
+    fun nowLocalDateTime(): LocalDateTime =
+        Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault())
+
+    fun localDateTimeMinusMinutes(minutes: Long): LocalDateTime {
+        val instant = Instant.fromEpochMilliseconds(
+            Clock.System.now().toEpochMilliseconds() - minutes * 60_000L
+        )
+        return instant.toLocalDateTime(TimeZone.currentSystemDefault())
+    }
+
+    fun toEpochMillis(dt: LocalDateTime): Long =
+        dt.toInstant(TimeZone.currentSystemDefault()).toEpochMilliseconds()
+
+    fun toIsoUtc(dt: LocalDateTime): String =
+        dt.toInstant(TimeZone.currentSystemDefault()).toString()
+
+    fun createTFile(path: String): Any? = runCatching {
+        val tFileClass = User::class.java.getMethod("getAvatar_").returnType
+        tFileClass.getConstructor(String::class.java).newInstance(path)
+    }.getOrNull()
+
+    fun setAvatarFile(user: User, path: String) {
+        val tFile = createTFile(path) ?: return
+        runCatching {
+            User::class.java.getMethod("setAvatar_", tFile.javaClass).invoke(user, tFile)
+        }
+    }
+
+    fun setPublicationMediaFile(publication: Publication, path: String) {
+        val tFile = createTFile(path) ?: return
+        runCatching {
+            Publication::class.java.getMethod("setMedia_", tFile.javaClass).invoke(publication, tFile)
+        }
+    }
+
+    fun setMessageMediaFile(message: Message, path: String) {
+        val tFile = createTFile(path) ?: return
+        runCatching {
+            Message::class.java.getMethod("setMedia_", tFile.javaClass).invoke(message, tFile)
+        }
+    }
+
+    fun hashPassword(password: String): String {
+        val salt = ByteArray(16)
+        random.nextBytes(salt)
+        val spec = PBEKeySpec(password.toCharArray(), salt, 10_000, 256)
+        val hash = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            .generateSecret(spec).encoded
+        val encoder = Base64.getEncoder()
+        return "${encoder.encodeToString(salt)}:${encoder.encodeToString(hash)}"
+    }
+
+    fun verifyPassword(password: String, stored: String): Boolean {
+        if (stored.isBlank()) return false
+        val parts = stored.split(":")
+        if (parts.size != 2) return stored == password
+        val decoder = Base64.getDecoder()
+        val salt = runCatching { decoder.decode(parts[0]) }.getOrNull() ?: return false
+        val expected = runCatching { decoder.decode(parts[1]) }.getOrNull() ?: return false
+        val spec = PBEKeySpec(password.toCharArray(), salt, 10_000, 256)
+        val actual = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            .generateSecret(spec).encoded
+        return expected.contentEquals(actual)
+    }
+
+    context(_: TmsScope)
+    fun currentUserOrNull(): User? {
+        val session = Session.tms.all().firstOrNull() ?: return null
+        if (!session.currentUser.available()) return null
+        return session.currentUser_
+    }
+
+    context(_: TmsScope)
+    fun setCurrentUser(user: User?, rememberMe: Boolean = true) {
+        val existing = Session.tms.all().firstOrNull()
+        val session = existing ?: Session()
+        if (user != null) {
+            session.currentUser_ = user
+        } else {
+            if (existing != null) {
+                existing.delete()
+            }
+            return
+        }
+        session.rememberMe_ = rememberMe
+        session.updatedAt_ = nowLocalDateTime()
+        session.save()
+    }
+
+    context(_: TmsScope)
+    fun findUserByIdentifier(identifier: String): User? {
+        val clean = identifier.trim()
+        if (clean.isEmpty()) return null
+        val t = User.tms.lambda
+        val byEmail = User.tms.with(t).lazy().filter(t.email eq clean).build().firstOrNull()
+        if (byEmail != null) return byEmail
+        val byUsername = User.tms.with(t).lazy().filter(t.username eq clean).build().firstOrNull()
+        if (byUsername != null) return byUsername
+        val all = User.tms.all()
+        return all.firstOrNull {
+            it.email_.equals(clean, ignoreCase = true) ||
+                it.username_.equals(clean, ignoreCase = true) ||
+                (it.phone_.isNotBlank() && it.phone_ == clean)
+        }
+    }
+
+    context(_: TmsScope)
+    private fun seedStarterDataIfEmpty() {
+        if (User.tms.all().isNotEmpty()) return
+
+        val seededUsers = listOf(
+            Triple("aicha", "aicha@ngoma.app", "Aïcha Nguema") to ("Développeuse mobile, Douala." to "Douala"),
+            Triple("moussa", "moussa@ngoma.app", "Moussa Diallo") to ("Cybersécurité, Yaoundé." to "Yaoundé"),
+            Triple("grace", "grace@ngoma.app", "Grace Mballa") to ("Design et vidéo, Douala." to "Douala"),
+            Triple("kofi", "kofi@ngoma.app", "Kofi Mensah") to ("Étudiant en informatique, Accra." to "Accra"),
+            Triple("fatou", "fatou@ngoma.app", "Fatou Diop") to ("Passionnée de musique et de code." to "Dakar"),
+        ).mapIndexed { index, (identity, extra) ->
+            User().apply {
+                username_ = identity.first
+                email_ = identity.second
+                passwordHash_ = hashPassword("ngoma123")
+                displayName_ = identity.third
+                bio_ = extra.first
+                city_ = extra.second
+                createdAt_ = localDateTimeMinusMinutes((30L - index * 5L) * 1440L)
+            }.also { it.save() }
+        }
+
+        val posts = listOf(
+            Triple(seededUsers[0], "Ma première application de messagerie, étape par étape ✨", 60L),
+            Triple(seededUsers[1], "Un petit tour dans les coulisses de notre équipe 🎬", 120L),
+            Triple(seededUsers[2], "Astuce du jour : tester chaque écran avant de le montrer.", 300L),
+            Triple(seededUsers[3], "Pourquoi on chiffre les messages ? Explication en 30 secondes.", 1440L),
+            Triple(seededUsers[4], "Bienvenue sur NGoma 👋", 2880L),
+        ).map { (author, caption, agoMins) ->
+            Publication().apply {
+                caption_ = caption
+                author_ = author
+                edited_ = false
+                createdAt_ = localDateTimeMinusMinutes(agoMins)
+            }.also { it.save() }
+        }
+
+        val firstPost = posts.first()
+        val c1 = Comment().apply {
+            content_ = "Bravo, très clair !"
+            publication_ = firstPost
+            author_ = seededUsers[1]
+            createdAt_ = localDateTimeMinusMinutes(50L)
+        }.also { it.save() }
+
+        Comment().apply {
+            content_ = "Merci pour le partage 🙏"
+            publication_ = firstPost
+            author_ = seededUsers[2]
+            createdAt_ = localDateTimeMinusMinutes(47L)
+        }.also { it.save() }
+
+        Comment().apply {
+            content_ = "Merci Moussa !"
+            publication_ = firstPost
+            author_ = seededUsers[0]
+            parentComment_ = c1
+            createdAt_ = localDateTimeMinusMinutes(42L)
+        }.also { it.save() }
+
+        listOf(seededUsers[1], seededUsers[2], seededUsers[3]).forEach { liker ->
+            Like().apply {
+                user_ = liker
+                publication_ = firstPost
+                createdAt_ = localDateTimeMinusMinutes(40L)
+            }.save()
+        }
     }
 }
