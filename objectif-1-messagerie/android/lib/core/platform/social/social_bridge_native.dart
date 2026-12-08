@@ -9,7 +9,7 @@ import 'social_bridge.dart';
 class SocialNativeStore extends ChangeNotifier {
   SocialNativeStore({required this.meName}) {
     _eventsSub = _events.receiveBroadcastStream().listen(
-      (signal) {
+          (signal) {
         if (signal == 'social') {
           unawaited(refresh());
         }
@@ -48,17 +48,25 @@ class SocialNativeStore extends ChangeNotifier {
     final rawUsers = raw['users'] as List? ?? const [];
     _users = [
       for (final item in rawUsers)
-        if (item is Map)
-          SocialUser(
-            id: (item['id'] as num).toInt(),
-            name: item['name'] as String? ?? 'Utilisateur',
-            bio: item['bio'] as String? ?? '',
-            joinedAt: (item['joinedAt'] as num?) != null
-                ? DateTime.fromMillisecondsSinceEpoch(
-                    (item['joinedAt'] as num).toInt(),
-                  )
-                : null,
-          ),
+        if (item is Map) ...[
+              () {
+            final rawAvatar = (item['avatarPath'] as String?)?.trim();
+            return SocialUser(
+              id: (item['id'] as num).toInt(),
+              username: item['username'] as String? ?? '',
+              name: item['name'] as String? ?? 'Utilisateur',
+              bio: item['bio'] as String? ?? '',
+              city: item['city'] as String? ?? '',
+              avatarPath:
+              (rawAvatar == null || rawAvatar.isEmpty) ? null : rawAvatar,
+              joinedAt: (item['joinedAt'] as num?) != null
+                  ? DateTime.fromMillisecondsSinceEpoch(
+                (item['joinedAt'] as num).toInt(),
+              )
+                  : null,
+            );
+          }(),
+        ],
     ];
 
     final rawPosts = raw['posts'] as List? ?? const [];
@@ -107,9 +115,9 @@ class SocialNativeStore extends ChangeNotifier {
   }
 
   Future<void> _invokeAndApply(
-    String method, [
-    Map<String, Object?>? args,
-  ]) async {
+      String method, [
+        Map<String, Object?>? args,
+      ]) async {
     try {
       final raw = await _channel.invokeMapMethod<String, dynamic>(method, args);
       if (raw != null) _applySnapshot(raw);
@@ -134,13 +142,15 @@ class SocialNativeStore extends ChangeNotifier {
 
   List<SocialUser> users([String query = '']) {
     final q = query.trim().toLowerCase();
+    if (q.isEmpty) return List<SocialUser>.from(_users);
     return _users
         .where(
           (u) =>
-              q.isEmpty ||
-              u.name.toLowerCase().contains(q) ||
-              u.bio.toLowerCase().contains(q),
-        )
+      u.name.toLowerCase().contains(q) ||
+          u.bio.toLowerCase().contains(q) ||
+          u.username.toLowerCase().contains(q) ||
+          u.city.toLowerCase().contains(q),
+    )
         .toList();
   }
 
@@ -151,8 +161,9 @@ class SocialNativeStore extends ChangeNotifier {
     return null;
   }
 
-  void updateMyProfile({String? name, String? bio}) {
+  void updateMyProfile({String? name, String? bio, String? avatarPath}) {
     final meId = _meId;
+    final cleanAvatar = avatarPath?.trim();
     if (meId != null) {
       _users = [
         for (final u in _users)
@@ -160,6 +171,9 @@ class SocialNativeStore extends ChangeNotifier {
             u.copyWith(
               name: name?.trim().isNotEmpty == true ? name!.trim() : u.name,
               bio: bio?.trim() ?? u.bio,
+              avatarPath: (cleanAvatar != null && cleanAvatar.isNotEmpty)
+                  ? cleanAvatar
+                  : u.avatarPath,
             )
           else
             u,
@@ -167,7 +181,11 @@ class SocialNativeStore extends ChangeNotifier {
       notifyListeners();
     }
     unawaited(
-      _invokeAndApply('updateMyProfile', {'name': name, 'bio': bio}),
+      _invokeAndApply('updateMyProfile', {
+        'name': name,
+        'bio': bio,
+        if (cleanAvatar != null) 'avatarPath': cleanAvatar,
+      }),
     );
   }
 
@@ -358,8 +376,8 @@ class UsersBridgeNative implements UsersBridge {
   SocialUser? user(int id) => _store.user(id);
 
   @override
-  void updateMyProfile({String? name, String? bio}) =>
-      _store.updateMyProfile(name: name, bio: bio);
+  void updateMyProfile({String? name, String? bio, String? avatarPath}) =>
+      _store.updateMyProfile(name: name, bio: bio, avatarPath: avatarPath);
 
   @override
   Future<void> deleteAccount() => _store.deleteAccount();

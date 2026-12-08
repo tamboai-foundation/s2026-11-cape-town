@@ -4,21 +4,30 @@ library;
 
 class SocialUser {
   final int id;
+  final String username;
   final String name;
   final String bio;
+  final String city;
+  final String? avatarPath;
   final DateTime? joinedAt;
 
   const SocialUser({
     required this.id,
+    this.username='',
     required this.name,
     this.bio = '',
+    this.city='',
+    this.avatarPath,
     this.joinedAt,
   });
 
-  SocialUser copyWith({String? name, String? bio}) => SocialUser(
+  SocialUser copyWith({ String? username,String? name, String? bio, String? city,String? avatarPath,}) => SocialUser(
     id: id,
+    username: username ?? this.username,
     name: name ?? this.name,
     bio: bio ?? this.bio,
+    city: city ?? this.city,
+    avatarPath: avatarPath ?? this.avatarPath,
     joinedAt: joinedAt,
   );
 }

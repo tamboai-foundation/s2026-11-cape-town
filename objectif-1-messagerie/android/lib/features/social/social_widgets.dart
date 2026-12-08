@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:ngoma/core/platform/social/social_bridge.dart';
 import 'package:ngoma_design/ngoma_design.dart';
@@ -26,28 +28,69 @@ String timeAgo(DateTime t) {
 
 class SocialAvatar extends StatelessWidget {
   final String name;
+  final String? avatarPath;
   final double size;
 
-  const SocialAvatar({super.key, required this.name, this.size = 44});
+  const SocialAvatar({
+    super.key,
+    required this.name,
+    this.avatarPath,
+    this.size = 44,
+  });
 
   @override
-  Widget build(BuildContext context) => Container(
-    width: size,
-    height: size,
-    alignment: Alignment.center,
-    decoration: const BoxDecoration(
-      color: NgomaColors.brand100,
-      shape: BoxShape.circle,
-    ),
-    child: Text(
-      name.isEmpty ? '?' : name.characters.first.toUpperCase(),
-      style: TextStyle(
-        color: NgomaColors.brand700,
-        fontWeight: FontWeight.w700,
-        fontSize: size / 2.4,
+  Widget build(BuildContext context) {
+    final path = avatarPath?.trim() ?? '';
+    final isNetwork = path.startsWith('http://') || path.startsWith('https://');
+    final hasLocalFile =
+        path.isNotEmpty && !isNetwork && File(path).existsSync();
+
+    Widget fallback() => Container(
+      width: size,
+      height: size,
+      alignment: Alignment.center,
+      decoration: const BoxDecoration(
+        color: NgomaColors.brand100,
+        shape: BoxShape.circle,
       ),
-    ),
-  );
+      child: Text(
+        name.isEmpty ? '?' : name.characters.first.toUpperCase(),
+        style: TextStyle(
+          color: NgomaColors.brand700,
+          fontWeight: FontWeight.w700,
+          fontSize: size / 2.4,
+        ),
+      ),
+    );
+
+    if (!isNetwork && !hasLocalFile) {
+      return fallback();
+    }
+
+    final imageWidget = isNetwork
+        ? Image.network(
+      path,
+      width: size,
+      height: size,
+      fit: BoxFit.cover,
+      errorBuilder: (_, _, _) => fallback(),
+    )
+        : Image.file(
+      File(path),
+      width: size,
+      height: size,
+      fit: BoxFit.cover,
+      errorBuilder: (_, _, _) => fallback(),
+    );
+
+    return ClipOval(
+      child: SizedBox(
+        width: size,
+        height: size,
+        child: imageWidget,
+      ),
+    );
+  }
 }
 
 /// Vignette d'une publication (profils, liste de mes vidéos).

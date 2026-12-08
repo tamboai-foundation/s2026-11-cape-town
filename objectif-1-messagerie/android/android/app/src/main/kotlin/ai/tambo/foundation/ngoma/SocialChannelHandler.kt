@@ -64,6 +64,7 @@ class SocialChannelHandler(
             "updateMyProfile" -> {
                 val name = call.argument<String>("name")?.trim()
                 val bio = call.argument<String>("bio")?.trim()
+                val avatarPath = call.argument<String>("avatarPath")?.trim()
                 TGate.data {
                     val me = NGomaTm.currentUserOrNull()
                     if (me == null) {
@@ -72,6 +73,7 @@ class SocialChannelHandler(
                     }
                     if (!name.isNullOrEmpty()) me.displayName_ = name
                     if (bio != null) me.bio_ = bio
+                    if (avatarPath != null) me.avatarPath_ = avatarPath
                     me.update()
                     val snapshot = buildSnapshot()
                     TGate.main {
@@ -409,8 +411,11 @@ class SocialChannelHandler(
         val userMaps = orderedUsers.map { u ->
             mapOf(
                 "id" to u._id_.toInt(),
+                "username" to u.username_,
                 "name" to u.displayName_.ifBlank { u.username_.ifBlank { "Moi" } },
                 "bio" to u.bio_,
+                "city" to u.city_,
+                "avatarPath" to u.avatarPath_,
                 "joinedAt" to NGomaTm.toEpochMillis(u.createdAt_)
             )
         }
