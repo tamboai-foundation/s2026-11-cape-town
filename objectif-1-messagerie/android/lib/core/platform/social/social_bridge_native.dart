@@ -161,32 +161,26 @@ class SocialNativeStore extends ChangeNotifier {
     return null;
   }
 
-  void updateMyProfile({String? name, String? bio, String? avatarPath}) {
-    final meId = _meId;
+  Future<void> updateMyProfile({
+    String? name,
+    String? bio,
+    String? avatarPath,
+  }) async {
     final cleanAvatar = avatarPath?.trim();
-    if (meId != null) {
-      _users = [
-        for (final u in _users)
-          if (u.id == meId)
-            u.copyWith(
-              name: name?.trim().isNotEmpty == true ? name!.trim() : u.name,
-              bio: bio?.trim() ?? u.bio,
-              avatarPath: (cleanAvatar != null && cleanAvatar.isNotEmpty)
-                  ? cleanAvatar
-                  : u.avatarPath,
-            )
-          else
-            u,
-      ];
-      notifyListeners();
+    try {
+      final raw = await _channel.invokeMapMethod<String, dynamic>(
+        'updateMyProfile',
+        {
+          'name': name,
+          'bio': bio,
+          if (cleanAvatar != null) 'avatarPath': cleanAvatar,
+        },
+      );
+      if (raw != null) _applySnapshot(raw);
+    } on PlatformException {
+      await refresh();
+      rethrow;
     }
-    unawaited(
-      _invokeAndApply('updateMyProfile', {
-        'name': name,
-        'bio': bio,
-        if (cleanAvatar != null) 'avatarPath': cleanAvatar,
-      }),
-    );
   }
 
   Future<void> deleteAccount() async {
@@ -376,7 +370,11 @@ class UsersBridgeNative implements UsersBridge {
   SocialUser? user(int id) => _store.user(id);
 
   @override
-  void updateMyProfile({String? name, String? bio, String? avatarPath}) =>
+  Future<void> updateMyProfile({
+    String? name,
+    String? bio,
+    String? avatarPath,
+  }) =>
       _store.updateMyProfile(name: name, bio: bio, avatarPath: avatarPath);
 
   @override
