@@ -60,26 +60,29 @@ class _PeopleScreenState extends ConsumerState<PeopleScreen> {
                 child: users.isEmpty
                     ? const Center(child: Text('Aucun utilisateur ne correspond.'))
                     : ListView.separated(
-                        itemCount: users.length,
-                        separatorBuilder: (_, _) => const Divider(height: 1),
-                        itemBuilder: (context, i) {
-                          final u = users[i];
-                          return ListTile(
-                            leading: SocialAvatar(name: u.name),
-                            title: Text(
-                              u.name + (u.id == bridge.me.id ? ' (vous)' : ''),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            subtitle: Text(
-                              u.bio.isEmpty ? 'Pas de description' : u.bio,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            onTap: () => context.push('/people/${u.id}'),
-                          );
-                        },
+                  itemCount: users.length,
+                  separatorBuilder: (_, _) => const Divider(height: 1),
+                  itemBuilder: (context, i) {
+                    final u = users[i];
+                    return ListTile(
+                      leading: SocialAvatar(
+                        name: u.name,
+                        avatarPath: u.avatarPath,
                       ),
+                      title: Text(
+                        u.name + (u.id == bridge.me.id ? ' (vous)' : ''),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      subtitle: Text(
+                        u.bio.isEmpty ? 'Pas de description' : u.bio,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      onTap: () => context.push('/people/${u.id}'),
+                    );
+                  },
+                ),
               ),
             ],
           );
@@ -132,7 +135,11 @@ class UserDetailScreen extends ConsumerWidget {
             children: [
               Column(
                 children: [
-                  SocialAvatar(name: user.name, size: 84),
+                  SocialAvatar(
+                    name: user.name,
+                    avatarPath: user.avatarPath,
+                    size: 84,
+                  ),
                   const SizedBox(height: 10),
                   Text(
                     user.name,

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:ngoma/core/platform/social/social_bridge.dart';
 import 'package:ngoma/core/providers/user_provider.dart';
 import 'package:ngoma_design/ngoma_design.dart';
@@ -18,6 +19,8 @@ class ProfileScreen extends ConsumerStatefulWidget {
 class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   late final TextEditingController _name;
   late final TextEditingController _bio;
+  String? _pickedAvatarPath;
+  bool _pickingPhoto = false;
   bool _saved = false;
 
   @override
@@ -33,6 +36,28 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     _name.dispose();
     _bio.dispose();
     super.dispose();
+  }
+
+  Future<void> _pickAvatar() async {
+    if (_pickingPhoto) return;
+    setState(() => _pickingPhoto = true);
+    try {
+      final picker = ImagePicker();
+      final XFile? file = await picker.pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 80,
+      );
+      if (file != null && mounted) {
+        setState(() {
+          _pickedAvatarPath = file.path;
+          _saved = false;
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _pickingPhoto = false);
+      }
+    }
   }
 
   Future<void> _logout() async {
@@ -73,27 +98,44 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
             children: [
               Row(
                 children: [
-                  SocialAvatar(name: me.name, size: 72),
+                  SocialAvatar(
+                    name: me.name,
+                    avatarPath: _pickedAvatarPath ?? me.avatarPath,
+                    size: 72,
+                  ),
                   const SizedBox(width: 14),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(me.name, style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
-                        Text('${mine.length} vidéo${mine.length > 1 ? 's' : ''} publiée${mine.length > 1 ? 's' : ''}'),
+                        Text(
+                          me.name,
+                          style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800),
+                        ),
+                        Text(
+                          '${mine.length} vidéo${mine.length > 1 ? 's' : ''} publiée${mine.length > 1 ? 's' : ''}',
+                        ),
+                        const SizedBox(height: 6),
+                        TextButton.icon(
+                          onPressed: _pickingPhoto ? null : _pickAvatar,
+                          icon: const Icon(Icons.photo_library_outlined, size: 18),
+                          label: Text(_pickingPhoto ? 'Ouverture...' : 'Changer la photo'),
+                        ),
                       ],
                     ),
                   ),
                 ],
               ),
               const SizedBox(height: 16),
-              TextField(controller: _name, decoration: const InputDecoration(labelText: 'Nom')),
+              TextField(
+                controller: _name,
+                decoration: const InputDecoration(labelText: 'Nom'),
+              ),
               const SizedBox(height: 12),
               TextField(
                 controller: _bio,
-                minLines: 3,
-                maxLines: 4,
-                decoration: const InputDecoration(labelText: 'Description'),
+                maxLines: 3,
+                decoration: const InputDecoration(labelText: 'Description (bio)'),
               ),
               const SizedBox(height: 12),
               FilledButton(
@@ -102,7 +144,11 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                   minimumSize: const Size.fromHeight(48),
                 ),
                 onPressed: () {
-                  users.updateMyProfile(name: _name.text, bio: _bio.text);
+                  users.updateMyProfile(
+                    name: _name.text,
+                    bio: _bio.text,
+                    avatarPath: _pickedAvatarPath,
+                  );
                   setState(() => _saved = true);
                 },
                 child: Text(_saved ? 'Enregistré ✓' : 'Enregistrer'),

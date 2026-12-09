@@ -77,7 +77,7 @@ class UsersBridgeMock extends ChangeNotifier implements UsersBridge {
   }
 
   @override
-  void updateMyProfile({String? name, String? bio}) {
+  void updateMyProfile({String? name, String? bio,String? avatarPath}) {
     if (name != null && name.trim().isNotEmpty) _name = name.trim();
     if (bio != null) _bio = bio.trim();
     notifyListeners();
