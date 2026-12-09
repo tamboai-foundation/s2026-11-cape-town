@@ -1,11 +1,8 @@
 package ai.tambo.foundation.ngoma
 
 import ai.tambo.foundation.ngoma.models.Comment
-import ai.tambo.foundation.ngoma.models.Conversation
 import ai.tambo.foundation.ngoma.models.Like
-import ai.tambo.foundation.ngoma.models.Message
 import ai.tambo.foundation.ngoma.models.Publication
-import ai.tambo.foundation.ngoma.models.Reaction
 import ai.tambo.foundation.ngoma.models.User
 import ai.tambo.tmodeler.field.operation.eq
 import ai.tambo.tmodeler.scheduler.TGate
@@ -49,9 +46,11 @@ class SocialChannelHandler(
         eventSink = null
     }
 
-    private fun emitSocialUpdated() {
-        TGate.main { eventSink?.success("social") }
+    fun emitSignal(topic: String = "social") {
+        TGate.main { eventSink?.success(topic) }
     }
+
+    private fun emitSocialUpdated() = emitSignal("social")
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
@@ -61,8 +60,22 @@ class SocialChannelHandler(
                     TGate.main { result.success(snapshot) }
                 }
             }
+            "getProfile" -> {
+                TGate.data {
+                    val me = NGomaTm.currentUserOrNull()
+                    if (me == null) {
+                        TGate.main { result.error("AUTH_REQUIRED", "Session requise.", null) }
+                        return@data
+                    }
+                    val profile = socialUserMap(me)
+                    TGate.main { result.success(profile) }
+                }
+            }
             "updateMyProfile" -> {
-                val name = call.argument<String>("name")?.trim()
+                val targetUserId = (call.argument<Number>("userId")?.toLong())
+                    ?: (call.argument<Number>("id")?.toLong())
+                val rawName = call.argument<String>("name")
+                val name = rawName?.trim()
                 val bio = call.argument<String>("bio")?.trim()
                 val avatarPath = call.argument<String>("avatarPath")?.trim()
                 TGate.data {
@@ -71,66 +84,56 @@ class SocialChannelHandler(
                         TGate.main { result.error("AUTH_REQUIRED", "Session requise.", null) }
                         return@data
                     }
+                    if (targetUserId != null && targetUserId != me._id_) {
+                        TGate.main {
+                            result.error("FORBIDDEN", "Vous ne pouvez modifier que votre propre profil.", null)
+                        }
+                        return@data
+                    }
+                    if (rawName != null && name.isNullOrEmpty()) {
+                        TGate.main {
+                            result.error("VALIDATION_FAILED", "Le nom ne peut pas être vide.", null)
+                        }
+                        return@data
+                    }
                     if (!name.isNullOrEmpty()) me.displayName_ = name
                     if (bio != null) me.bio_ = bio
-                    if (avatarPath != null) me.avatarPath_ = avatarPath
+                    if (!avatarPath.isNullOrEmpty()) {
+                        me.avatarPath_ = avatarPath
+                        if (File(avatarPath).exists()) {
+                            NGomaTm.setAvatarFile(me, avatarPath)
+                        }
+                    }
                     me.update()
                     val snapshot = buildSnapshot()
                     TGate.main {
                         onSessionMutated()
-                        eventSink?.success("social")
+                        emitSignal("social")
                         result.success(snapshot)
                     }
                 }
             }
             "deleteAccount" -> {
+                val targetUserId = (call.argument<Number>("userId")?.toLong())
+                    ?: (call.argument<Number>("id")?.toLong())
                 TGate.data {
                     val me = NGomaTm.currentUserOrNull()
                     if (me == null) {
-                        TGate.main { result.success(null) }
+                        TGate.main { result.error("AUTH_REQUIRED", "Session requise.", null) }
                         return@data
                     }
-                    val meId = me._id_
-
-                    // 1. Delete all likes by this user
-                    Like.tms.all().filter { it.user.available() && it.user_._id_ == meId }.forEach { it.delete() }
-
-                    // 2. Delete all reactions by this user
-                    Reaction.tms.all().filter { it.user.available() && it.user_._id_ == meId }.forEach { it.delete() }
-
-                    // 3. Delete all comments authored by this user (and likes on them)
-                    Comment.tms.all().filter { it.author.available() && it.author_._id_ == meId }.forEach { comment ->
-                        val l = Like.tms.lambda
-                        Like.tms.with(l).lazy().filter(l.comment eq comment).build().forEach { it.delete() }
-                        comment.delete()
-                    }
-
-                    // 4. Delete all publications authored by this user (cascade comments + likes)
-                    Publication.tms.all().filter { it.author.available() && it.author_._id_ == meId }.forEach { post ->
-                        deletePublicationCascade(post)
-                    }
-
-                    // 5. Delete messages sent by this user & remove from conversations
-                    Message.tms.all().filter { it.sender.available() && it.sender_._id_ == meId }.forEach { msg ->
-                        val r = Reaction.tms.lambda
-                        Reaction.tms.with(r).lazy().filter(r.message eq msg).build().forEach { it.delete() }
-                        msg.delete()
-                    }
-                    Conversation.tms.all().forEach { conv ->
-                        if (conv.participants.exists() && conv.participants_.any { it._id_ == meId }) {
-                            conv.participants_ = conv.participants_.filter { it._id_ != meId }
-                            conv.update()
+                    if (targetUserId != null && targetUserId != me._id_) {
+                        TGate.main {
+                            result.error("FORBIDDEN", "Vous ne pouvez supprimer que votre propre compte.", null)
                         }
+                        return@data
                     }
-
-                    // 6. Clear session and delete User
-                    NGomaTm.setCurrentUser(null)
-                    me.delete()
+                    NGomaTm.deleteUserCascade(me)
 
                     TGate.main {
                         onSessionMutated()
                         onConversationsMutated()
-                        eventSink?.success("social")
+                        emitSignal("social")
                         result.success(null)
                     }
                 }
@@ -211,7 +214,7 @@ class SocialChannelHandler(
                         TGate.main { result.error("FORBIDDEN", "Seul l'auteur peut supprimer cette publication.", null) }
                         return@data
                     }
-                    deletePublicationCascade(post)
+                    NGomaTm.deletePublicationCascade(post)
                     val snapshot = buildSnapshot()
                     TGate.main {
                         eventSink?.success("social")
@@ -387,18 +390,15 @@ class SocialChannelHandler(
     }
 
     context(_: TmsScope)
-    private fun deletePublicationCascade(post: Publication) {
-        val l = Like.tms.lambda
-        Like.tms.with(l).lazy().filter(l.publication eq post).build().forEach { it.delete() }
-
-        val c = Comment.tms.lambda
-        val comments = Comment.tms.with(c).lazy().filter(c.publication eq post).build()
-        comments.forEach { comment ->
-            Like.tms.with(l).lazy().filter(l.comment eq comment).build().forEach { it.delete() }
-        }
-        comments.forEach { it.delete() }
-        post.delete()
-    }
+    private fun socialUserMap(u: User): Map<String, Any?> = mapOf(
+        "id" to u._id_.toInt(),
+        "username" to u.username_,
+        "name" to u.displayName_.ifBlank { u.username_.ifBlank { "Moi" } },
+        "bio" to u.bio_,
+        "city" to u.city_,
+        "avatarPath" to u.avatarPath_,
+        "joinedAt" to NGomaTm.toEpochMillis(u.createdAt_)
+    )
 
     context(_: TmsScope)
     private fun buildSnapshot(): Map<String, Any?> {
@@ -408,17 +408,7 @@ class SocialChannelHandler(
             listOf(me) + allUsers.filter { it._id_ != me._id_ }
         } else allUsers
 
-        val userMaps = orderedUsers.map { u ->
-            mapOf(
-                "id" to u._id_.toInt(),
-                "username" to u.username_,
-                "name" to u.displayName_.ifBlank { u.username_.ifBlank { "Moi" } },
-                "bio" to u.bio_,
-                "city" to u.city_,
-                "avatarPath" to u.avatarPath_,
-                "joinedAt" to NGomaTm.toEpochMillis(u.createdAt_)
-            )
-        }
+        val userMaps = orderedUsers.map { socialUserMap(it) }
 
         val allLikes = Like.tms.all()
         val postLikes = mutableMapOf<Long, MutableSet<Int>>()

@@ -18,6 +18,7 @@ class MainActivity : FlutterFragmentActivity() {
             onSessionMutated = { acct.emitSessionChanged() },
             onConversationsMutated = { msg.emitSignal("conversations") }
         )
+        acct.onAccountMutated = { soc.emitSignal("social") }
         accountHandler = acct
         messagingHandler = msg
         socialHandler = soc

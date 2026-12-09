@@ -20,6 +20,8 @@ class AccountChannelHandler(messenger: BinaryMessenger) :
 
     @Volatile
     private var eventSink: EventChannel.EventSink? = null
+    @Volatile
+    var onAccountMutated: (() -> Unit)? = null
     private val pendingOtps = ConcurrentHashMap<String, String>()
 
     init {
@@ -49,60 +51,116 @@ class AccountChannelHandler(messenger: BinaryMessenger) :
         }
     }
 
+    private fun emitSessionAndNotifySocial() {
+        TGate.main {
+            eventSink?.success("session")
+            onAccountMutated?.invoke()
+        }
+    }
+
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "setupStatus" -> {
                 result.success(mapOf("status" to "ready", "progress" to 1.0))
             }
-            "restoreSession", "getSessionSnapshot" -> {
+            "restoreSession" -> {
+                TGate.data {
+                    val user = NGomaTm.currentUserOrNull(forRestore = true)
+                    val payload = sessionPayload(user)
+                    TGate.main { result.success(payload) }
+                }
+            }
+            "getSessionSnapshot" -> {
                 TGate.data {
                     val user = NGomaTm.currentUserOrNull()
                     val payload = sessionPayload(user)
                     TGate.main { result.success(payload) }
                 }
             }
+            "getCurrentUser", "getProfile" -> {
+                TGate.data {
+                    val user = NGomaTm.currentUserOrNull()
+                    if (call.method == "getProfile" && user == null) {
+                        TGate.main { result.error("AUTH_REQUIRED", "Session requise.", null) }
+                        return@data
+                    }
+                    val payload = user?.let { userMap(it) }
+                    TGate.main { result.success(payload) }
+                }
+            }
             "requestOtp" -> {
                 val email = (call.argument<String>("email") ?: "").trim().lowercase()
-                if (email.isEmpty() || !email.contains("@")) {
+                if (!NGomaTm.isValidEmail(email)) {
                     result.error("VALIDATION_FAILED", "Adresse email invalide.", null)
                     return
                 }
                 pendingOtps[email] = "123456"
                 result.success(null)
             }
-            "register" -> {
-                val fullName = (call.argument<String>("fullName") ?: "").trim()
+            "register", "signUp" -> {
+                val fullName = (
+                    call.argument<String>("fullName")
+                        ?: call.argument<String>("displayName")
+                        ?: ""
+                    ).trim()
                 val email = (call.argument<String>("email") ?: "").trim()
+                val requestedUsername = (call.argument<String>("username") ?: "").trim()
                 val phone = (call.argument<String>("phone") ?: "").trim()
+                val bio = (call.argument<String>("bio") ?: "").trim()
+                val city = (call.argument<String>("city") ?: "").trim()
                 val password = call.argument<String>("password") ?: ""
                 val code = (call.argument<String>("code") ?: "").trim()
 
-                if (fullName.isEmpty() || email.isEmpty() || password.length < 4) {
-                    result.error("VALIDATION_FAILED", "Champs requis invalides.", null)
+                if (fullName.isEmpty()) {
+                    result.error("VALIDATION_FAILED", "Le nom complet est requis.", null)
                     return
                 }
-                val expectedOtp = pendingOtps[email.lowercase()]
-                if (code.length != 6 || !code.all { it.isDigit() } || (expectedOtp != null && code != expectedOtp && code != "123456")) {
-                    // Accept valid 6-digit code in offline local mode
-                    if (code.length != 6 || !code.all { it.isDigit() }) {
+                if (!NGomaTm.isValidEmail(email)) {
+                    result.error("VALIDATION_FAILED", "Adresse email invalide.", null)
+                    return
+                }
+                if (password.length < 4) {
+                    result.error("VALIDATION_FAILED", "Le mot de passe doit contenir au moins 4 caractères.", null)
+                    return
+                }
+                if (call.method == "register") {
+                    val expectedOtp = pendingOtps[email.lowercase()]
+                    val validDigits = code.length == 6 && code.all { it.isDigit() }
+                    val matchesExpected = expectedOtp == null || code == expectedOtp
+                    if (!validDigits || !matchesExpected) {
                         result.error("ACCOUNT_INVALID_OTP", "Code de vérification invalide.", null)
                         return
                     }
+                    pendingOtps.remove(email.lowercase())
                 }
-                pendingOtps.remove(email.lowercase())
 
                 TGate.data {
-                    val existing = NGomaTm.findUserByIdentifier(email)
-                    if (existing != null) {
+                    if (NGomaTm.findUserByIdentifier(email) != null) {
                         TGate.main {
                             result.error("ACCOUNT_ALREADY_EXISTS", "Un compte existe déjà avec cet email.", null)
                         }
                         return@data
                     }
-                    val baseUsername = email.substringBefore("@")
-                        .lowercase()
-                        .replace(Regex("[^a-z0-9._-]"), "")
-                        .ifEmpty { "user" }
+                    if (requestedUsername.isNotEmpty() && NGomaTm.findUserByIdentifier(requestedUsername) != null) {
+                        TGate.main {
+                            result.error("ACCOUNT_ALREADY_EXISTS", "Ce nom d'utilisateur est déjà utilisé.", null)
+                        }
+                        return@data
+                    }
+                    if (phone.isNotEmpty() && NGomaTm.findUserByIdentifier(phone) != null) {
+                        TGate.main {
+                            result.error("ACCOUNT_ALREADY_EXISTS", "Un compte existe déjà avec ce numéro.", null)
+                        }
+                        return@data
+                    }
+                    val baseUsername = if (requestedUsername.isNotEmpty()) {
+                        requestedUsername.lowercase().replace(Regex("[^a-z0-9._-]"), "").ifEmpty { "user" }
+                    } else {
+                        email.substringBefore("@")
+                            .lowercase()
+                            .replace(Regex("[^a-z0-9._-]"), "")
+                            .ifEmpty { "user" }
+                    }
                     var candidateUsername = baseUsername
                     var suffix = 1
                     while (NGomaTm.findUserByIdentifier(candidateUsername) != null) {
@@ -113,6 +171,8 @@ class AccountChannelHandler(messenger: BinaryMessenger) :
                         username_ = candidateUsername
                         email_ = email
                         phone_ = phone
+                        bio_ = bio
+                        city_ = city
                         passwordHash_ = NGomaTm.hashPassword(password)
                         displayName_ = fullName
                         createdAt_ = NGomaTm.nowLocalDateTime()
@@ -122,6 +182,7 @@ class AccountChannelHandler(messenger: BinaryMessenger) :
                     val payload = sessionPayload(user)
                     TGate.main {
                         eventSink?.success("session")
+                        onAccountMutated?.invoke()
                         result.success(payload)
                     }
                 }
@@ -148,6 +209,7 @@ class AccountChannelHandler(messenger: BinaryMessenger) :
                     val payload = sessionPayload(user)
                     TGate.main {
                         eventSink?.success("session")
+                        onAccountMutated?.invoke()
                         result.success(payload)
                     }
                 }
@@ -168,6 +230,7 @@ class AccountChannelHandler(messenger: BinaryMessenger) :
                     val payload = sessionPayload(user)
                     TGate.main {
                         eventSink?.success("session")
+                        onAccountMutated?.invoke()
                         result.success(payload)
                     }
                 }
@@ -178,45 +241,110 @@ class AccountChannelHandler(messenger: BinaryMessenger) :
                     val payload = sessionPayload(null)
                     TGate.main {
                         eventSink?.success("session")
+                        onAccountMutated?.invoke()
                         result.success(payload)
                     }
                 }
             }
             "updateProfile" -> {
                 val fields = call.argument<Map<String, Any?>>("fields") ?: emptyMap()
+                val explicitUserId = (call.argument<Number>("userId")?.toLong())
+                    ?: (fields["id"] as? Number)?.toLong()
+                    ?: (fields["userId"] as? Number)?.toLong()
                 TGate.data {
                     val user = NGomaTm.currentUserOrNull()
                     if (user == null) {
                         TGate.main { result.error("AUTH_REQUIRED", "Session requise.", null) }
                         return@data
                     }
+                    if (explicitUserId != null && explicitUserId != user._id_) {
+                        TGate.main {
+                            result.error("FORBIDDEN", "Vous ne pouvez modifier que votre propre profil.", null)
+                        }
+                        return@data
+                    }
+                    val hasFirstOrLast = fields.containsKey("firstName") || fields.containsKey("lastName")
                     val first = (fields["firstName"] as? String)?.trim()
                     val last = (fields["lastName"] as? String)?.trim()
-                    if (first != null || last != null) {
+                    if (hasFirstOrLast) {
                         val combined = listOfNotNull(first, last)
                             .filter { it.isNotEmpty() }
                             .joinToString(" ")
+                        if (combined.isEmpty() && !fields.containsKey("displayName")) {
+                            TGate.main {
+                                result.error("VALIDATION_FAILED", "Le nom ne peut pas être vide.", null)
+                            }
+                            return@data
+                        }
                         if (combined.isNotEmpty()) user.displayName_ = combined
                     }
-                    (fields["displayName"] as? String)?.trim()?.takeIf { it.isNotEmpty() }?.let {
-                        user.displayName_ = it
+                    if (fields.containsKey("displayName")) {
+                        val nextDisplay = (fields["displayName"] as? String)?.trim() ?: ""
+                        if (nextDisplay.isEmpty()) {
+                            TGate.main {
+                                result.error("VALIDATION_FAILED", "Le nom ne peut pas être vide.", null)
+                            }
+                            return@data
+                        }
+                        user.displayName_ = nextDisplay
                     }
                     (fields["bio"] as? String)?.let { user.bio_ = it.trim() }
-                    (fields["email"] as? String)?.trim()?.takeIf { it.isNotEmpty() }?.let { newEmail ->
-                        val owner = NGomaTm.findUserByIdentifier(newEmail)
-                        if (owner == null || owner._id_ == user._id_) {
-                            user.email_ = newEmail
+                    if (fields.containsKey("email")) {
+                        val newEmail = (fields["email"] as? String)?.trim() ?: ""
+                        if (newEmail.isEmpty() || !NGomaTm.isValidEmail(newEmail)) {
+                            TGate.main {
+                                result.error("VALIDATION_FAILED", "Adresse email invalide.", null)
+                            }
+                            return@data
                         }
+                        val owner = NGomaTm.findUserByIdentifier(newEmail)
+                        if (owner != null && owner._id_ != user._id_) {
+                            TGate.main {
+                                result.error("ACCOUNT_ALREADY_EXISTS", "Cet email est déjà utilisé par un autre compte.", null)
+                            }
+                            return@data
+                        }
+                        user.email_ = newEmail
                     }
-                    (fields["phone"] as? String)?.let { user.phone_ = it.trim() }
+                    if (fields.containsKey("username")) {
+                        val newUsername = (fields["username"] as? String)?.trim() ?: ""
+                        if (newUsername.isEmpty()) {
+                            TGate.main {
+                                result.error("VALIDATION_FAILED", "Le nom d'utilisateur ne peut pas être vide.", null)
+                            }
+                            return@data
+                        }
+                        val owner = NGomaTm.findUserByIdentifier(newUsername)
+                        if (owner != null && owner._id_ != user._id_) {
+                            TGate.main {
+                                result.error("ACCOUNT_ALREADY_EXISTS", "Ce nom d'utilisateur est déjà utilisé.", null)
+                            }
+                            return@data
+                        }
+                        user.username_ = newUsername
+                    }
+                    if (fields.containsKey("phone")) {
+                        val newPhone = (fields["phone"] as? String)?.trim() ?: ""
+                        if (newPhone.isNotEmpty()) {
+                            val owner = NGomaTm.findUserByIdentifier(newPhone)
+                            if (owner != null && owner._id_ != user._id_) {
+                                TGate.main {
+                                    result.error("ACCOUNT_ALREADY_EXISTS", "Ce numéro est déjà utilisé.", null)
+                                }
+                                return@data
+                            }
+                        }
+                        user.phone_ = newPhone
+                    }
                     (fields["city"] as? String)?.let { user.city_ = it.trim() }
                     (fields["address"] as? String)?.let { user.address_ = it.trim() }
                     (fields["dob"] as? String)?.let { user.dob_ = it.trim() }
                     (fields["gender"] as? String)?.let { user.gender_ = it.trim() }
 
                     val photoMap = fields["photo"] as? Map<*, *>
-                    val photoPath = (photoMap?.get("path") as? String)
+                    val photoPath = ((photoMap?.get("path") as? String)
                         ?: (photoMap?.get("url") as? String)
+                        ?: (fields["avatarPath"] as? String))?.trim()
                     if (!photoPath.isNullOrBlank()) {
                         user.avatarPath_ = photoPath
                         if (File(photoPath).exists()) {
@@ -227,6 +355,31 @@ class AccountChannelHandler(messenger: BinaryMessenger) :
                     val payload = sessionPayload(user)
                     TGate.main {
                         eventSink?.success("session")
+                        onAccountMutated?.invoke()
+                        result.success(payload)
+                    }
+                }
+            }
+            "deleteAccount" -> {
+                val explicitUserId = (call.argument<Number>("userId")?.toLong())
+                    ?: (call.argument<Number>("id")?.toLong())
+                TGate.data {
+                    val user = NGomaTm.currentUserOrNull()
+                    if (user == null) {
+                        TGate.main { result.error("AUTH_REQUIRED", "Session requise.", null) }
+                        return@data
+                    }
+                    if (explicitUserId != null && explicitUserId != user._id_) {
+                        TGate.main {
+                            result.error("FORBIDDEN", "Vous ne pouvez supprimer que votre propre compte.", null)
+                        }
+                        return@data
+                    }
+                    NGomaTm.deleteUserCascade(user)
+                    val payload = sessionPayload(null)
+                    TGate.main {
+                        eventSink?.success("session")
+                        onAccountMutated?.invoke()
                         result.success(payload)
                     }
                 }

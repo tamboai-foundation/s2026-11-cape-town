@@ -1,4 +1,4 @@
-﻿import 'package:flutter/foundation.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:ngoma/core/providers/user_provider.dart';
 
@@ -16,7 +16,7 @@ abstract class UsersBridge implements Listenable {
   /// Tous les utilisateurs (moi en premier), filtrés par la recherche (nom ou description).
   List<SocialUser> users([String query = '']);
   SocialUser? user(int id);
-  void updateMyProfile({String? name, String? bio, String? avatarPath});
+  Future<void> updateMyProfile({String? name, String? bio, String? avatarPath});
   Future<void> deleteAccount();
 }
 

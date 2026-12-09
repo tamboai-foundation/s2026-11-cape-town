@@ -1,4 +1,4 @@
-﻿import 'package:flutter/foundation.dart';
+import 'package:flutter/foundation.dart';
 
 import 'social_bridge.dart';
 
@@ -77,7 +77,7 @@ class UsersBridgeMock extends ChangeNotifier implements UsersBridge {
   }
 
   @override
-  void updateMyProfile({String? name, String? bio,String? avatarPath}) {
+  Future<void> updateMyProfile({String? name, String? bio, String? avatarPath}) async {
     if (name != null && name.trim().isNotEmpty) _name = name.trim();
     if (bio != null) _bio = bio.trim();
     notifyListeners();

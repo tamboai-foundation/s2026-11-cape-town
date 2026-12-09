@@ -20,6 +20,7 @@ import ai.tambo.tmodeler.ms.ext.delete
 import ai.tambo.tmodeler.ms.ext.filter
 import ai.tambo.tmodeler.ms.ext.lazy
 import ai.tambo.tmodeler.ms.ext.save
+import ai.tambo.tmodeler.ms.ext.update
 import ai.tambo.tmodeler.scheduler.TGate
 import ai.tambo.tmodeler.scheduler.TmsScope
 import android.app.Application
@@ -43,7 +44,10 @@ object NGomaTm {
     const val DB_VERSION = 3
 
     private var started = false
+    @Volatile
+    private var allowEphemeralSessionInProcess = false
     private val random = SecureRandom()
+    private val emailRegex = Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")
 
     @Synchronized
     fun start(app: Application) {
@@ -143,10 +147,19 @@ object NGomaTm {
         return expected.contentEquals(actual)
     }
 
+    fun isValidEmail(email: String): Boolean = emailRegex.matches(email.trim())
+
     context(_: TmsScope)
-    fun currentUserOrNull(): User? {
+    fun currentUserOrNull(forRestore: Boolean = false): User? {
         val session = Session.tms.all().firstOrNull() ?: return null
-        if (!session.currentUser.available()) return null
+        if (!session.currentUser.available()) {
+            session.delete()
+            return null
+        }
+        if (forRestore && !session.rememberMe_ && !allowEphemeralSessionInProcess) {
+            session.delete()
+            return null
+        }
         return session.currentUser_
     }
 
@@ -155,8 +168,10 @@ object NGomaTm {
         val existing = Session.tms.all().firstOrNull()
         val session = existing ?: Session()
         if (user != null) {
+            allowEphemeralSessionInProcess = true
             session.currentUser_ = user
         } else {
+            allowEphemeralSessionInProcess = false
             if (existing != null) {
                 existing.delete()
             }
@@ -165,6 +180,53 @@ object NGomaTm {
         session.rememberMe_ = rememberMe
         session.updatedAt_ = nowLocalDateTime()
         session.save()
+    }
+
+    context(_: TmsScope)
+    fun deletePublicationCascade(post: Publication) {
+        val l = Like.tms.lambda
+        Like.tms.with(l).lazy().filter(l.publication eq post).build().forEach { it.delete() }
+
+        val c = Comment.tms.lambda
+        val comments = Comment.tms.with(c).lazy().filter(c.publication eq post).build()
+        comments.forEach { comment ->
+            Like.tms.with(l).lazy().filter(l.comment eq comment).build().forEach { it.delete() }
+        }
+        comments.forEach { it.delete() }
+        post.delete()
+    }
+
+    context(_: TmsScope)
+    fun deleteUserCascade(user: User) {
+        val userId = user._id_
+
+        Like.tms.all().filter { it.user.available() && it.user_._id_ == userId }.forEach { it.delete() }
+        Reaction.tms.all().filter { it.user.available() && it.user_._id_ == userId }.forEach { it.delete() }
+
+        Comment.tms.all().filter { it.author.available() && it.author_._id_ == userId }.forEach { comment ->
+            val l = Like.tms.lambda
+            Like.tms.with(l).lazy().filter(l.comment eq comment).build().forEach { it.delete() }
+            comment.delete()
+        }
+
+        Publication.tms.all().filter { it.author.available() && it.author_._id_ == userId }.forEach { post ->
+            deletePublicationCascade(post)
+        }
+
+        Message.tms.all().filter { it.sender.available() && it.sender_._id_ == userId }.forEach { msg ->
+            val r = Reaction.tms.lambda
+            Reaction.tms.with(r).lazy().filter(r.message eq msg).build().forEach { it.delete() }
+            msg.delete()
+        }
+        Conversation.tms.all().forEach { conv ->
+            if (conv.participants.exists() && conv.participants_.any { it._id_ == userId }) {
+                conv.participants_ = conv.participants_.filter { it._id_ != userId }
+                conv.update()
+            }
+        }
+
+        setCurrentUser(null)
+        user.delete()
     }
 
     context(_: TmsScope)
