@@ -1372,6 +1372,28 @@ class MessagingBridgeMock
   );
 
   @override
+  Future<void> deleteConversation(
+    int conversationId, {
+    bool forEveryone = false,
+  }) async {
+    await _ensureConversation(conversationId);
+    _require(
+      _conversation(conversationId),
+      forEveryone
+          ? MessagingFeature.deleteForEveryone
+          : MessagingFeature.deleteForMe,
+    );
+    _conversations.removeWhere((item) => item.id == conversationId);
+    _messages.remove(conversationId);
+    _status.remove(conversationId);
+    await _persist();
+    _signals
+      ..add('conversations')
+      ..add('unread')
+      ..add('messages:$conversationId');
+  }
+
+  @override
   Future<UnifiedConversationDto> setPinned(int conversationId, bool pinned) =>
       _update(
         conversationId,

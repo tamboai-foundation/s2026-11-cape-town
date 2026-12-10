@@ -1,10 +1,15 @@
 package ai.tambo.foundation.ngoma
 
 import ai.tambo.foundation.ngoma.models.Conversation
+import ai.tambo.foundation.ngoma.models.ConversationMember
 import ai.tambo.foundation.ngoma.models.Message
 import ai.tambo.foundation.ngoma.models.Reaction
 import ai.tambo.foundation.ngoma.models.User
 import ai.tambo.tmodeler.field.operation.eq
+import ai.tambo.tmodeler.field.operation.gt
+import ai.tambo.tmodeler.field.operation.into
+import ai.tambo.tmodeler.field.operation.like
+import ai.tambo.tmodeler.field.operation.unaryMinus
 import ai.tambo.tmodeler.field.operation.unaryPlus
 import ai.tambo.tmodeler.scheduler.TGate
 import ai.tambo.tmodeler.scheduler.TmsScope
@@ -32,6 +37,7 @@ import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import kotlinx.datetime.LocalDateTime
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -191,7 +197,7 @@ class MessagingChannelHandler(
                         TGate.main { result.error("MESSAGING_CONVERSATION_NOT_FOUND", "Conversation introuvable.", null) }
                         return@data
                     }
-                    val allMsgs = visibleMessages(conv, me)
+                    val allMsgs = visibleMessages(conv, me, memberOf(me, conv))
                     val start = (allMsgs.size - PAGE_SIZE).coerceAtLeast(0)
                     messageOffsets[convId] = start
                     val items = allMsgs.subList(start, allMsgs.size).map { messageMap(it, me) }
@@ -209,7 +215,7 @@ class MessagingChannelHandler(
                         TGate.main { result.error("MESSAGING_CONVERSATION_NOT_FOUND", "Conversation introuvable.", null) }
                         return@data
                     }
-                    val allMsgs = visibleMessages(conv, me)
+                    val allMsgs = visibleMessages(conv, me, memberOf(me, conv))
                     val end = (messageOffsets[convId] ?: allMsgs.size).coerceIn(0, allMsgs.size)
                     val start = (end - PAGE_SIZE).coerceAtLeast(0)
                     messageOffsets[convId] = start
@@ -270,7 +276,8 @@ class MessagingChannelHandler(
                         TGate.main { result.error("MESSAGING_CONVERSATION_NOT_FOUND", "Conversation introuvable.", null) }
                         return@data
                     }
-                    if (conv.isBlocked_) {
+                    val myMember = ensureMember(me, conv)
+                    if (myMember.isBlocked_) {
                         TGate.main { result.error("MESSAGING_BLOCKED", "Conversation bloquée.", null) }
                         return@data
                     }
@@ -280,7 +287,7 @@ class MessagingChannelHandler(
                     }
 
                     if (clientMessageId != null && clientMessageId != 0L) {
-                        val existing = visibleMessages(conv, me)
+                        val existing = visibleMessages(conv, me, myMember)
                             .firstOrNull { it.clientMessageId_ == clientMessageId }
                         if (existing != null) {
                             val map = messageMap(existing, me)
@@ -327,9 +334,8 @@ class MessagingChannelHandler(
 
                     conv.updatedAt_ = now
                     conv.draft_ = ""
-                    conv.unreadCount_ = 0L
-                    conv.isMarkedUnread_ = false
                     conv.update()
+                    applyMessageActivity(me, conv, now)
 
                     val payload = messageMap(msg, me)
                     TGate.main {
@@ -487,7 +493,9 @@ class MessagingChannelHandler(
                     val now = NGomaTm.nowLocalDateTime()
                     targets.forEach { targetId ->
                         val targetConv = Conversation.tms.get(targetId) ?: return@forEach
-                        if (!targetConv.canSend_ || targetConv.isBlocked_) return@forEach
+                        if (!targetConv.canSend_) return@forEach
+                        val targetMember = ensureMember(me, targetConv)
+                        if (targetMember.isBlocked_) return@forEach
                         Message().apply {
                             content_ = src.content_
                             conversation_ = targetConv
@@ -501,8 +509,7 @@ class MessagingChannelHandler(
                             createdAt_ = now
                             updatedAt_ = now
                         }.save()
-                        targetConv.updatedAt_ = now
-                        targetConv.update()
+                        applyMessageActivity(me, targetConv, now)
                     }
                     TGate.main {
                         targets.forEach { eventSink?.success("messages:$it") }
@@ -514,11 +521,13 @@ class MessagingChannelHandler(
             "markConversationRead" -> {
                 val convId = (call.argument<Number>("conversationId")?.toLong()) ?: 0L
                 TGate.data {
+                    val me = NGomaTm.currentUserOrNull()
                     val conv = Conversation.tms.get(convId)
-                    if (conv != null) {
-                        conv.unreadCount_ = 0L
-                        conv.isMarkedUnread_ = false
-                        conv.update()
+                    val member = if (me != null && conv != null) memberOf(me, conv) else null
+                    if (member != null) {
+                        member.unreadCount_ = 0L
+                        member.isMarkedUnread_ = false
+                        member.update()
                     }
                     TGate.main {
                         eventSink?.success("unread")
@@ -527,26 +536,25 @@ class MessagingChannelHandler(
                     }
                 }
             }
-            "markConversationUnread" -> updateConversationFlag(call, result) { conv, _ ->
-                conv.isMarkedUnread_ = true
+            "markConversationUnread" -> updateMemberFlag(call, result) { member, _ ->
+                member.isMarkedUnread_ = true
                 listOf("unread", "conversations")
             }
-            "setMuted" -> updateConversationFlag(call, result) { conv, v ->
-                conv.isMuted_ = v
+            "setMuted" -> updateMemberFlag(call, result) { member, v ->
+                member.isMuted_ = v
                 listOf("conversations")
             }
-            "setArchived" -> updateConversationFlag(call, result) { conv, v ->
-                conv.isArchived_ = v
+            "setArchived" -> updateMemberFlag(call, result) { member, v ->
+                member.isArchived_ = v
                 listOf("conversations")
             }
-            "setPinned" -> updateConversationFlag(call, result) { conv, v ->
-                conv.isPinned_ = v
+            "setPinned" -> updateMemberFlag(call, result) { member, v ->
+                member.isPinned_ = v
                 listOf("conversations")
             }
-            "setBlocked" -> updateConversationFlag(call, result) { conv, v ->
-                conv.isBlocked_ = v
-                conv.canSend_ = !v
-                listOf("conversations", "messages:${conv._id_}")
+            "setBlocked" -> updateMemberFlag(call, result) { member, v ->
+                member.isBlocked_ = v
+                listOf("conversations", "messages:${member.conversation_._id_}")
             }
             "saveDraft" -> {
                 val convId = (call.argument<Number>("conversationId")?.toLong()) ?: 0L
@@ -563,6 +571,52 @@ class MessagingChannelHandler(
                     }
                 }
             }
+            "deleteConversation" -> {
+                val convId = (call.argument<Number>("conversationId")?.toLong()) ?: 0L
+                val forEveryone = call.argument<Boolean>("forEveryone") ?: false
+                TGate.data {
+                    val me = NGomaTm.currentUserOrNull()
+                    if (me == null) {
+                        TGate.main { result.error("AUTH_REQUIRED", "Session requise.", null) }
+                        return@data
+                    }
+                    val conv = Conversation.tms.get(convId)
+                    if (conv == null) {
+                        TGate.main { result.error("MESSAGING_CONVERSATION_NOT_FOUND", "Conversation introuvable.", null) }
+                        return@data
+                    }
+                    val member = memberOf(me, conv)
+                    if (member == null) {
+                        TGate.main { result.error("FORBIDDEN", "Conversation non accessible.", null) }
+                        return@data
+                    }
+                    if (forEveryone) {
+                        val allowed = conv.kind_ == "direct" || member.role_ == "owner"
+                        if (!allowed) {
+                            TGate.main { result.error("FORBIDDEN", "Suppression réservée au propriétaire.", null) }
+                            return@data
+                        }
+                        deleteConversationCascade(conv)
+                    } else {
+                        member.isDeleted_ = true
+                        member.deletedAtMs_ = NGomaTm.toEpochMillis(NGomaTm.nowLocalDateTime())
+                        member.unreadCount_ = 0L
+                        member.isPinned_ = false
+                        member.isArchived_ = false
+                        member.isMarkedUnread_ = false
+                        member.update()
+                        if (membersOf(conv).all { it.isDeleted_ }) {
+                            deleteConversationCascade(conv)
+                        }
+                    }
+                    TGate.main {
+                        eventSink?.success("conversations")
+                        eventSink?.success("unread")
+                        eventSink?.success("messages:$convId")
+                        result.success(null)
+                    }
+                }
+            }
             "getUnreadCount" -> {
                 TGate.data {
                     val me = NGomaTm.currentUserOrNull()
@@ -570,13 +624,11 @@ class MessagingChannelHandler(
                         TGate.main { result.success(0) }
                         return@data
                     }
-                    val total = userConversations(me)
-                        .filter { !it.isArchived_ }
-                        .sumOf {
-                            if (it.unreadCount_ > 0L) it.unreadCount_.toInt()
-                            else if (it.isMarkedUnread_) 1
-                            else 0
-                        }
+                    val total = membersOf(me, archived = false).sumOf {
+                        if (it.unreadCount_ > 0L) it.unreadCount_.toInt()
+                        else if (it.isMarkedUnread_) 1
+                        else 0
+                    }
                     TGate.main { result.success(total) }
                 }
             }
@@ -585,12 +637,12 @@ class MessagingChannelHandler(
                     val me = NGomaTm.currentUserOrNull()
                     val counts = mutableMapOf("direct" to 0, "group" to 0, "channel" to 0)
                     if (me != null) {
-                        userConversations(me)
-                            .filter { !it.isArchived_ && !it.isMuted_ }
-                            .forEach { c ->
-                                val add = if (c.unreadCount_ > 0L) c.unreadCount_.toInt()
-                                else if (c.isMarkedUnread_) 1 else 0
-                                counts[c.kind_] = (counts[c.kind_] ?: 0) + add
+                        membersOf(me, archived = false)
+                            .filter { !it.isMuted_ }
+                            .forEach { member ->
+                                val add = if (member.unreadCount_ > 0L) member.unreadCount_.toInt()
+                                else if (member.isMarkedUnread_) 1 else 0
+                                counts[member.convKind_] = (counts[member.convKind_] ?: 0) + add
                             }
                     }
                     TGate.main { result.success(counts) }
@@ -637,24 +689,59 @@ class MessagingChannelHandler(
                         TGate.main { result.error("MESSAGING_RECIPIENT_NOT_FOUND", "Destinataire introuvable.", null) }
                         return@data
                     }
-                    val existing = userConversations(me).firstOrNull { conv ->
-                        conv.kind_ == "direct" &&
-                            conv.participants.exists() &&
-                            conv.participants_.any { it._id_ == recipient._id_ }
+
+                    val cm = ConversationMember.tms.lambda
+                    val existingMember = ConversationMember.tms.with(cm).lazy()
+                        .filter((cm.user eq me) and (cm.convKind eq "direct"))
+                        .build()
+                        .firstOrNull { row ->
+                            row.conversation.available() &&
+                                row.conversation_.participants.exists() &&
+                                row.conversation_.participants_.any { it._id_ == recipient._id_ }
+                        }
+                    val existingConv = existingMember?.let { row ->
+                        if (row.conversation.available()) row.conversation_ else null
                     }
-                    val conv = existing ?: Conversation().apply {
+                    val now = NGomaTm.nowLocalDateTime()
+                    val nowMs = NGomaTm.toEpochMillis(now)
+
+                    val conv = existingConv ?: Conversation().apply {
                         title_ = recipient.displayName_.ifBlank { recipient.username_ }
                         subtitle_ = recipient.bio_.ifBlank { "Membre NGoma" }
                         kind_ = "direct"
                         service_ = "account"
                         participants_ = listOf(me, recipient)
                         canSend_ = true
-                        updatedAt_ = NGomaTm.nowLocalDateTime()
+                        updatedAt_ = now
                     }.also { it.save() }
 
-                    val payload = conversationMap(conv, me)
+                    val myMember = existingMember ?: ensureMember(me, conv)
+                    myMember.convKind_ = conv.kind_
+                    myMember.convService_ = conv.service_
+                    val mineReactivated = myMember.isDeleted_ || myMember.isArchived_ ||
+                        myMember.lastActivityAtMs_ == 0L
+                    if (mineReactivated) {
+                        myMember.isDeleted_ = false
+                        myMember.isArchived_ = false
+                        myMember.lastActivityAtMs_ = nowMs
+                    }
+                    myMember.update()
+
+                    val recipientMember = memberOf(recipient, conv) ?: ensureMember(recipient, conv)
+                    val recipientReactivated = recipientMember.isDeleted_ ||
+                        recipientMember.isArchived_ || recipientMember.lastActivityAtMs_ == 0L
+                    if (recipientReactivated) {
+                        recipientMember.isDeleted_ = false
+                        recipientMember.isArchived_ = false
+                        recipientMember.lastActivityAtMs_ = nowMs
+                        recipientMember.update()
+                    }
+
+                    val payload = conversationMap(conv, me, myMember)
                     TGate.main {
-                        if (existing == null) eventSink?.success("conversations")
+                        if (existingConv == null || mineReactivated || recipientReactivated) {
+                            eventSink?.success("conversations")
+                        }
                         result.success(payload)
                     }
                 }
@@ -668,7 +755,8 @@ class MessagingChannelHandler(
                         TGate.main { result.error("MESSAGING_CONVERSATION_NOT_FOUND", "Conversation introuvable.", null) }
                         return@data
                     }
-                    val payload = conversationMap(conv, me)
+                    val member = if (me != null) memberOf(me, conv) else null
+                    val payload = conversationMap(conv, me, member)
                     TGate.main { result.success(payload) }
                 }
             }
@@ -680,10 +768,20 @@ class MessagingChannelHandler(
                         TGate.main { result.error("AUTH_REQUIRED", "Session requise.", null) }
                         return@data
                     }
-                    val existing = userConversations(me).firstOrNull {
-                        it.contextLabel_ == reference || it.title_ == reference
+                    val cm = ConversationMember.tms.lambda
+                    val existingMember = ConversationMember.tms.with(cm).lazy()
+                        .filter(cm.user eq me)
+                        .build()
+                        .firstOrNull { row ->
+                            row.conversation.available() &&
+                                (row.conversation_.contextLabel_ == reference ||
+                                    row.conversation_.title_ == reference)
+                        }
+                    val existingConv = existingMember?.let { row ->
+                        if (row.conversation.available()) row.conversation_ else null
                     }
-                    val conv = existing ?: Conversation().apply {
+                    val now = NGomaTm.nowLocalDateTime()
+                    val conv = existingConv ?: Conversation().apply {
                         val parts = reference.split("-")
                         service_ = parts.firstOrNull()?.takeIf { it in SERVICES } ?: "other"
                         kind_ = "direct"
@@ -692,12 +790,23 @@ class MessagingChannelHandler(
                         contextLabel_ = reference
                         participants_ = listOf(me)
                         canSend_ = true
-                        updatedAt_ = NGomaTm.nowLocalDateTime()
+                        updatedAt_ = now
                     }.also { it.save() }
 
-                    val payload = conversationMap(conv, me)
+                    val member = existingMember ?: ensureMember(me, conv)
+                    val reactivated = existingMember != null && (
+                        member.isDeleted_ || member.isArchived_ || member.lastActivityAtMs_ == 0L
+                        )
+                    if (reactivated) {
+                        member.isDeleted_ = false
+                        member.isArchived_ = false
+                        member.lastActivityAtMs_ = NGomaTm.toEpochMillis(now)
+                        member.update()
+                    }
+
+                    val payload = conversationMap(conv, me, member)
                     TGate.main {
-                        if (existing == null) eventSink?.success("conversations")
+                        if (existingConv == null || reactivated) eventSink?.success("conversations")
                         result.success(payload)
                     }
                 }
@@ -713,7 +822,7 @@ class MessagingChannelHandler(
                         return@data
                     }
                     val items = if (q.isEmpty()) emptyList() else {
-                        visibleMessages(conv, me)
+                        visibleMessages(conv, me, memberOf(me, conv))
                             .filter { !it.isDeleted_ && (it.content_.lowercase().contains(q) || it.mediaLabel_.lowercase().contains(q)) }
                             .reversed()
                             .map { messageMap(it, me) }
@@ -745,23 +854,32 @@ class MessagingChannelHandler(
         }
     }
 
-    private fun updateConversationFlag(
+    private fun updateMemberFlag(
         call: MethodCall,
         result: MethodChannel.Result,
-        mutate: (Conversation, Boolean) -> List<String>
+        mutate: (ConversationMember, Boolean) -> List<String>
     ) {
         val convId = (call.argument<Number>("conversationId")?.toLong()) ?: 0L
         val value = call.argument<Boolean>("value") ?: false
         TGate.data {
             val me = NGomaTm.currentUserOrNull()
+            if (me == null) {
+                TGate.main { result.error("AUTH_REQUIRED", "Session requise.", null) }
+                return@data
+            }
             val conv = Conversation.tms.get(convId)
             if (conv == null) {
                 TGate.main { result.error("MESSAGING_CONVERSATION_NOT_FOUND", "Conversation introuvable.", null) }
                 return@data
             }
-            val signals = mutate(conv, value)
-            conv.update()
-            val payload = conversationMap(conv, me)
+            val member = memberOf(me, conv)
+            if (member == null) {
+                TGate.main { result.error("FORBIDDEN", "Conversation non accessible.", null) }
+                return@data
+            }
+            val signals = mutate(member, value)
+            member.update()
+            val payload = conversationMap(conv, me, member)
             TGate.main {
                 signals.forEach { eventSink?.success(it) }
                 result.success(payload)
@@ -770,49 +888,228 @@ class MessagingChannelHandler(
     }
 
     context(_: TmsScope)
-    private fun userConversations(me: User): List<Conversation> {
-        return Conversation.tms.all().filter { conv ->
-            val parts = if (conv.participants.exists()) conv.participants_ else emptyList()
-            parts.isEmpty() || parts.any { it._id_ == me._id_ }
+    private fun memberOf(user: User?, conv: Conversation): ConversationMember? {
+        if (user == null) return null
+        val cm = ConversationMember.tms.lambda
+        return ConversationMember.tms.with(cm).lazy()
+            .filter((cm.user eq user) and (cm.conversation eq conv))
+            .build()
+            .firstOrNull()
+    }
+
+    context(_: TmsScope)
+    private fun membersOf(conv: Conversation): List<ConversationMember> {
+        val cm = ConversationMember.tms.lambda
+        return ConversationMember.tms.with(cm).lazy()
+            .filter(cm.conversation eq conv)
+            .build()
+    }
+
+    context(_: TmsScope)
+    private fun membersOf(user: User, archived: Boolean? = null): List<ConversationMember> {
+        val cm = ConversationMember.tms.lambda
+        val base = (cm.user eq user) and (cm.isDeleted eq false)
+        val condition = if (archived == null) base else base and (cm.isArchived eq archived)
+        return ConversationMember.tms.with(cm).lazy()
+            .filter(condition)
+            .build()
+    }
+
+    context(_: TmsScope)
+    private fun ensureMember(user: User, conv: Conversation, role: String = "member"): ConversationMember {
+        memberOf(user, conv)?.let { return it }
+        val now = NGomaTm.nowLocalDateTime()
+        return ConversationMember().apply {
+            conversation_ = conv
+            user_ = user
+            role_ = role
+            convKind_ = conv.kind_
+            convService_ = conv.service_
+            joinedAt_ = now
+            lastActivityAtMs_ = NGomaTm.toEpochMillis(conv.updatedAt_)
+        }.also { it.save() }
+    }
+
+    context(_: TmsScope)
+    private fun applyMessageActivity(me: User, conv: Conversation, now: LocalDateTime) {
+        val nowMs = NGomaTm.toEpochMillis(now)
+        conv.updatedAt_ = now
+        conv.update()
+        val rows = membersOf(conv)
+        if (rows.isEmpty()) {
+            ensureMember(me, conv)
+            return
         }
+        rows.forEach { member ->
+            val isSender = member.user.available() && member.user_._id_ == me._id_
+            if (isSender) {
+                member.unreadCount_ = 0L
+                member.isMarkedUnread_ = false
+                member.isDeleted_ = false
+            } else {
+                member.unreadCount_ = member.unreadCount_ + 1
+                member.isMarkedUnread_ = false
+                member.isDeleted_ = false
+                member.isArchived_ = false
+            }
+            member.lastActivityAtMs_ = nowMs
+            member.update()
+        }
+    }
+
+    context(_: TmsScope)
+    private fun deleteConversationCascade(conv: Conversation) {
+        val convId = conv._id_
+        val m = Message.tms.lambda
+        val messages = Message.tms.with(m).lazy()
+            .filter(m.conversation eq conv)
+            .build()
+        val messageIds = messages.map { it._id_ }.toSet()
+        messages.forEach { msg ->
+            val r = Reaction.tms.lambda
+            Reaction.tms.with(r).lazy().filter(r.message eq msg).build().forEach { it.delete() }
+            msg.delete()
+        }
+        membersOf(conv).forEach { it.delete() }
+        messageOffsets.remove(convId)
+        messageIds.forEach { id -> hiddenForUser.values.forEach { it.remove(id) } }
+        draftAttachments.entries.removeIf { it.value.conversationId == convId }
+        conv.delete()
+    }
+
+    context(_: TmsScope)
+    private fun searchConversationIds(me: User, term: String): Set<Long> {
+        val ids = linkedSetOf<Long>()
+        if (term.isEmpty()) return ids
+        val pattern = "%$term%"
+
+        val c = Conversation.tms.lambda
+        Conversation.tms.with(c).lazy()
+            .filter((c.title like pattern) or (c.contextLabel like pattern))
+            .build()
+            .forEach { ids.add(it._id_) }
+
+        val m = Message.tms.lambda
+        val hidden = hiddenForUser[me._id_] ?: emptySet()
+        Message.tms.with(m).lazy()
+            .filter((m.content like pattern) or (m.mediaLabel like pattern))
+            .build()
+            .forEach { msg ->
+                if (msg._id_ !in hidden && msg.conversation.available()) {
+                    ids.add(msg.conversation_._id_)
+                }
+            }
+
+        val u = User.tms.lambda
+        val matchedUserIds = User.tms.with(u).lazy()
+            .filter((u.displayName like pattern) or (u.username like pattern))
+            .build()
+            .map { it._id_ }
+            .toSet()
+
+        val cm = ConversationMember.tms.lambda
+        ConversationMember.tms.with(cm).lazy()
+            .filter((cm.user eq me) and (cm.convKind eq "direct") and (cm.isDeleted eq false))
+            .build()
+            .forEach { row ->
+                if (row.conversation.available()) {
+                    val conv = row.conversation_
+                    if (conv.participants.exists() &&
+                        conv.participants_.any { it._id_ in matchedUserIds }
+                    ) {
+                        ids.add(conv._id_)
+                    }
+                }
+            }
+        return ids
     }
 
     context(_: TmsScope)
     private fun queryConversationsPage(me: User, q: QueryState, offset: Int): Map<String, Any?> {
         val term = q.search?.trim()?.lowercase().orEmpty()
-        val filtered = userConversations(me)
-            .filter { conv ->
-                if (conv.isArchived_ != q.archived) return@filter false
-                if (q.unreadOnly && conv.unreadCount_ <= 0L && !conv.isMarkedUnread_) return@filter false
-                if (!q.service.isNullOrBlank() && conv.service_ != q.service) return@filter false
-                if (!q.kind.isNullOrBlank() && conv.kind_ != q.kind) return@filter false
-                if (term.isEmpty()) return@filter true
-                val title = resolvedTitle(conv, me).lowercase()
-                if (title.contains(term) || conv.contextLabel_.lowercase().contains(term)) return@filter true
-                visibleMessages(conv, me).any { !it.isDeleted_ && it.content_.lowercase().contains(term) }
-            }
-            .sortedWith(
-                compareByDescending<Conversation> { it.isPinned_ }
-                    .thenByDescending { NGomaTm.toEpochMillis(it.updatedAt_) }
-                    .thenByDescending { it._id_ }
-            )
+        val matching = if (term.isEmpty()) null else searchConversationIds(me, term)
+        if (matching != null && matching.isEmpty()) {
+            conversationOffset = offset
+            return mapOf("items" to emptyList<Any>(), "hasMore" to false)
+        }
 
-        val safeOffset = offset.coerceIn(0, filtered.size)
-        val end = (safeOffset + PAGE_SIZE).coerceAtMost(filtered.size)
-        conversationOffset = end
-        val items = filtered.subList(safeOffset, end).map { conversationMap(it, me) }
-        return mapOf("items" to items, "hasMore" to (end < filtered.size))
+        val cm = ConversationMember.tms.lambda
+        var condition = (cm.user eq me) and (cm.isDeleted eq false) and (cm.isArchived eq q.archived)
+        if (!q.service.isNullOrBlank()) condition = condition and (cm.convService eq q.service)
+        if (!q.kind.isNullOrBlank()) condition = condition and (cm.convKind eq q.kind)
+        if (q.unreadOnly) {
+            condition = condition and ((cm.unreadCount gt 0L) or (cm.isMarkedUnread eq true))
+        }
+        if (matching != null) {
+            val conversations = matching.mapNotNull { Conversation.tms.get(it) }
+            if (conversations.isEmpty()) {
+                conversationOffset = offset
+                return mapOf("items" to emptyList<Any>(), "hasMore" to false)
+            }
+            condition = condition and (cm.conversation into conversations)
+        }
+
+        val pinned = ConversationMember.tms.with(cm).lazy()
+            .filter(condition and (cm.isPinned eq true))
+            .order(-cm.lastActivityAtMs)
+            .build()
+        val pinnedCount = pinned.size
+        val pinnedSlice: List<ConversationMember> = if (offset < pinnedCount) {
+            pinned.subList(offset, minOf(offset + PAGE_SIZE, pinnedCount))
+        } else {
+            emptyList()
+        }
+
+        val needed = PAGE_SIZE - pinnedSlice.size
+        var normalHasMore = false
+        val normalSlice: List<ConversationMember> = if (needed > 0) {
+            val normalOffset = if (offset < pinnedCount) 0 else offset - pinnedCount
+            val rows = ConversationMember.tms.with(cm).lazy()
+                .filter(condition and (cm.isPinned eq false))
+                .order(-cm.lastActivityAtMs)
+                .sub(needed + 1, normalOffset)
+                .build()
+            normalHasMore = rows.size > needed
+            rows.take(needed)
+        } else if (offset + pinnedSlice.size < pinnedCount) {
+            emptyList()
+        } else {
+            val rows = ConversationMember.tms.with(cm).lazy()
+                .filter(condition and (cm.isPinned eq false))
+                .order(-cm.lastActivityAtMs)
+                .sub(1, 0)
+                .build()
+            normalHasMore = rows.isNotEmpty()
+            emptyList()
+        }
+
+        val page = pinnedSlice + normalSlice
+        val hasMore = (offset + pinnedSlice.size) < pinnedCount || normalHasMore
+        val items = page.mapNotNull { row ->
+            if (!row.conversation.available()) return@mapNotNull null
+            conversationMap(row.conversation_, me, row)
+        }
+        conversationOffset = offset + page.size
+        return mapOf("items" to items, "hasMore" to hasMore)
     }
 
     context(_: TmsScope)
-    private fun visibleMessages(conv: Conversation, me: User?): List<Message> {
+    private fun visibleMessages(
+        conv: Conversation,
+        me: User?,
+        member: ConversationMember? = null
+    ): List<Message> {
         val m = Message.tms.lambda
         val hidden = me?.let { hiddenForUser[it._id_] } ?: emptySet()
+        val bound = member?.deletedAtMs_ ?: 0L
         return Message.tms.with(m).lazy()
             .filter(m.conversation eq conv)
             .order(+m._id)
             .build()
-            .filter { it._id_ !in hidden }
+            .filter { msg ->
+                msg._id_ !in hidden &&
+                    (bound == 0L || NGomaTm.toEpochMillis(msg.createdAt_) > bound)
+            }
     }
 
     context(_: TmsScope)
@@ -825,11 +1122,16 @@ class MessagingChannelHandler(
     }
 
     context(_: TmsScope)
-    private fun conversationMap(conv: Conversation, me: User?): Map<String, Any?> {
+    private fun conversationMap(
+        conv: Conversation,
+        me: User?,
+        member: ConversationMember? = null
+    ): Map<String, Any?> {
+        val cm = member ?: memberOf(me, conv)
         val peer = if (conv.kind_ == "direct" && conv.participants.exists() && me != null) {
             conv.participants_.firstOrNull { it._id_ != me._id_ }
         } else null
-        val msgs = visibleMessages(conv, me)
+        val msgs = visibleMessages(conv, me, cm)
         val last = msgs.lastOrNull()
         val lastMine = last != null && me != null && last.sender.available() && last.sender_._id_ == me._id_
         val lastPreview = when {
@@ -862,16 +1164,16 @@ class MessagingChannelHandler(
             "lastMessageAt" to NGomaTm.toIsoUtc(lastAt),
             "lastMessageIsMine" to lastMine,
             "lastMessageDelivery" to if (lastMine) last?.delivery_ else null,
-            "unreadCount" to conv.unreadCount_.toInt(),
-            "isMarkedUnread" to conv.isMarkedUnread_,
-            "isMuted" to conv.isMuted_,
-            "isArchived" to conv.isArchived_,
-            "isPinned" to conv.isPinned_,
-            "isBlocked" to conv.isBlocked_,
+            "unreadCount" to (cm?.unreadCount_?.toInt() ?: 0),
+            "isMarkedUnread" to (cm?.isMarkedUnread_ ?: false),
+            "isMuted" to (cm?.isMuted_ ?: false),
+            "isArchived" to (cm?.isArchived_ ?: false),
+            "isPinned" to (cm?.isPinned_ ?: false),
+            "isBlocked" to (cm?.isBlocked_ ?: false),
             "draft" to conv.draft_.ifBlank { null },
-            "canSend" to (conv.canSend_ && !conv.isBlocked_),
+            "canSend" to (conv.canSend_ && cm?.isBlocked_ != true),
             "callMethods" to emptyList<String>(),
-            "features" to if (conv.isBlocked_) BLOCKED_FEATURES else ALL_FEATURES
+            "features" to if (cm?.isBlocked_ == true) BLOCKED_FEATURES else ALL_FEATURES
         )
     }
 

@@ -2,6 +2,7 @@ package ai.tambo.foundation.ngoma
 
 import ai.tambo.foundation.ngoma.models.Comment
 import ai.tambo.foundation.ngoma.models.Conversation
+import ai.tambo.foundation.ngoma.models.ConversationMember
 import ai.tambo.foundation.ngoma.models.Like
 import ai.tambo.foundation.ngoma.models.Message
 import ai.tambo.foundation.ngoma.models.Note
@@ -41,7 +42,7 @@ import javax.crypto.spec.PBEKeySpec
  */
 object NGomaTm {
     /** Increment to restart every device from an empty database. */
-    const val DB_VERSION = 3
+    const val DB_VERSION = 4
 
     private var started = false
     @Volatile
@@ -71,6 +72,7 @@ object NGomaTm {
         User.tms.commit()
         Session.tms.commit()
         Conversation.tms.commit()
+        ConversationMember.tms.commit()
         Message.tms.commit()
         Reaction.tms.commit()
         Publication.tms.commit()
@@ -224,6 +226,12 @@ object NGomaTm {
                 conv.update()
             }
         }
+
+        val cm = ConversationMember.tms.lambda
+        ConversationMember.tms.with(cm).lazy()
+            .filter(cm.user eq user)
+            .build()
+            .forEach { it.delete() }
 
         setCurrentUser(null)
         user.delete()

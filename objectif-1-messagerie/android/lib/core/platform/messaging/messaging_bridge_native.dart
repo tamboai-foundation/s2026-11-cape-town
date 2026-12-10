@@ -233,6 +233,15 @@ abstract class MessagingBridgeChannel
   });
 
   @override
+  Future<void> deleteConversation(
+    int conversationId, {
+    bool forEveryone = false,
+  }) => _void('deleteConversation', {
+    'conversationId': conversationId,
+    'forEveryone': forEveryone,
+  });
+
+  @override
   Future<int> getUnreadCount() async =>
       (await invoke('getUnreadCount') as num?)?.toInt() ?? 0;
 

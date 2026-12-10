@@ -70,6 +70,11 @@ abstract class MessagingBridge {
   Future<void> markConversationRead(int conversationId);
   Future<UnifiedConversationDto> setMuted(int conversationId, bool muted);
   Future<UnifiedConversationDto> setArchived(int conversationId, bool archived);
+
+  Future<void> deleteConversation(
+    int conversationId, {
+    bool forEveryone = false,
+  });
   Future<int> getUnreadCount();
   Future<List<MessagingRecipientDto>> searchRecipients(String query);
   Future<UnifiedConversationDto> openDirectConversation(int recipientId);
