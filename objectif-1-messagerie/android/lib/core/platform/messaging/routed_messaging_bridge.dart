@@ -315,6 +315,14 @@ class RoutedMessagingBridge
     bool archived,
   ) => route(conversationId).setArchived(conversationId, archived);
   @override
+  Future<void> deleteConversation(
+    int conversationId, {
+    bool forEveryone = false,
+  }) => route(conversationId).deleteConversation(
+    conversationId,
+    forEveryone: forEveryone,
+  );
+  @override
   Future<List<MessagingRecipientDto>> searchRecipients(String query) =>
       route(null).searchRecipients(query);
   @override
