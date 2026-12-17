@@ -138,6 +138,47 @@ class SocialChannelHandler(
                     }
                 }
             }
+            "getFeed" -> {
+                TGate.data {
+                    val me = NGomaTm.currentUserOrNull()
+                    val posts = buildEnrichedPosts(Publication.tms.all(), me)
+                    TGate.main { result.success(posts) }
+                }
+            }
+            "getPost" -> {
+                val postId = (call.argument<Number>("postId")?.toLong()) ?: 0L
+                TGate.data {
+                    val me = NGomaTm.currentUserOrNull()
+                    val post = Publication.tms.get(postId)
+                    if (post == null) {
+                        TGate.main { result.error("NOT_FOUND", "Publication introuvable.", null) }
+                        return@data
+                    }
+                    val enriched = singlePostMap(post, me)
+                    TGate.main { result.success(enriched) }
+                }
+            }
+            "getPostsByUser" -> {
+                val userId = (call.argument<Number>("userId")?.toLong()) ?: 0L
+                TGate.data {
+                    if (userId <= 0L) {
+                        TGate.main { result.success(emptyList<Map<String, Any?>>()) }
+                        return@data
+                    }
+                    val author = User.tms.get(userId)
+                    if (author == null) {
+                        TGate.main { result.error("NOT_FOUND", "Utilisateur introuvable.", null) }
+                        return@data
+                    }
+                    val me = NGomaTm.currentUserOrNull()
+                    val p = Publication.tms.lambda
+                    val userPosts = Publication.tms.with(p).lazy()
+                        .filter(p.author eq author)
+                        .build()
+                    val enriched = buildEnrichedPosts(userPosts, me)
+                    TGate.main { result.success(enriched) }
+                }
+            }
             "publishPost" -> {
                 val caption = (call.argument<String>("caption") ?: "").trim()
                 val mediaPath = (call.argument<String>("mediaPath") ?: "").trim()
@@ -151,11 +192,14 @@ class SocialChannelHandler(
                         TGate.main { result.error("AUTH_REQUIRED", "Session requise.", null) }
                         return@data
                     }
+                    val persistedMedia = if (mediaPath.isNotEmpty()) {
+                        NGomaTm.persistLocalMedia(mediaPath, "publications")
+                    } else ""
                     val post = Publication().apply {
                         caption_ = caption
-                        mediaPath_ = mediaPath
-                        if (mediaPath.isNotEmpty() && File(mediaPath).exists()) {
-                            NGomaTm.setPublicationMediaFile(this, mediaPath)
+                        mediaPath_ = persistedMedia
+                        if (persistedMedia.isNotEmpty() && File(persistedMedia).exists()) {
+                            NGomaTm.setPublicationMediaFile(this, persistedMedia)
                         }
                         author_ = me
                         edited_ = false
@@ -163,15 +207,25 @@ class SocialChannelHandler(
                     }.also { it.save() }
 
                     val snapshot = buildSnapshot()
+                    val postPayload = singlePostMap(post, me)
                     TGate.main {
-                        eventSink?.success("social")
-                        result.success(mapOf("postId" to post._id_.toInt(), "snapshot" to snapshot))
+                        emitSignal("social")
+                        result.success(
+                            mapOf(
+                                "postId" to post._id_.toInt(),
+                                "post" to postPayload,
+                                "snapshot" to snapshot
+                            )
+                        )
                     }
                 }
             }
             "editPost" -> {
                 val postId = (call.argument<Number>("postId")?.toLong()) ?: 0L
-                val caption = (call.argument<String>("caption") ?: "").trim()
+                val hasCaptionArg = call.hasArgument("caption")
+                val captionArg = (call.argument<String>("caption") ?: "").trim()
+                val hasMediaArg = call.hasArgument("mediaPath")
+                val rawMediaArg = call.argument<String>("mediaPath")?.trim()
                 TGate.data {
                     val me = NGomaTm.currentUserOrNull()
                     if (me == null) {
@@ -187,12 +241,30 @@ class SocialChannelHandler(
                         TGate.main { result.error("FORBIDDEN", "Seul l'auteur peut modifier cette publication.", null) }
                         return@data
                     }
-                    post.caption_ = caption
+                    val nextCaption = if (hasCaptionArg) captionArg else post.caption_
+                    val oldMedia = post.mediaPath_
+                    val nextMedia = if (hasMediaArg) {
+                        if (!rawMediaArg.isNullOrEmpty()) NGomaTm.persistLocalMedia(rawMediaArg, "publications") else ""
+                    } else oldMedia
+                    if (nextCaption.isEmpty() && nextMedia.isEmpty()) {
+                        TGate.main { result.error("VALIDATION_FAILED", "La publication ne peut pas être vide.", null) }
+                        return@data
+                    }
+                    post.caption_ = nextCaption
+                    if (hasMediaArg && nextMedia != oldMedia) {
+                        post.mediaPath_ = nextMedia
+                        if (nextMedia.isNotEmpty() && File(nextMedia).exists()) {
+                            NGomaTm.setPublicationMediaFile(post, nextMedia)
+                        }
+                    }
                     post.edited_ = true
                     post.update()
+                    if (hasMediaArg && nextMedia != oldMedia) {
+                        NGomaTm.deleteManagedMediaIfUnreferenced(oldMedia, excludingPostId = post._id_)
+                    }
                     val snapshot = buildSnapshot()
                     TGate.main {
-                        eventSink?.success("social")
+                        emitSignal("social")
                         result.success(snapshot)
                     }
                 }
@@ -217,8 +289,78 @@ class SocialChannelHandler(
                     NGomaTm.deletePublicationCascade(post)
                     val snapshot = buildSnapshot()
                     TGate.main {
-                        eventSink?.success("social")
+                        emitSignal("social")
                         result.success(snapshot)
+                    }
+                }
+            }
+            "addPostLike", "likePost" -> {
+                val postId = (call.argument<Number>("postId")?.toLong()) ?: 0L
+                TGate.data {
+                    val me = NGomaTm.currentUserOrNull()
+                    if (me == null) {
+                        TGate.main { result.error("AUTH_REQUIRED", "Session requise.", null) }
+                        return@data
+                    }
+                    val post = Publication.tms.get(postId)
+                    if (post == null) {
+                        TGate.main { result.error("NOT_FOUND", "Publication introuvable.", null) }
+                        return@data
+                    }
+                    val l = Like.tms.lambda
+                    val existing = Like.tms.with(l).lazy().filter(l.publication eq post).build()
+                        .filter { it.user.available() && it.user_._id_ == me._id_ }
+                    if (existing.isNotEmpty()) {
+                        TGate.main {
+                            result.error("ALREADY_LIKED", "Vous avez déjà aimé cette publication.", null)
+                        }
+                        return@data
+                    }
+                    Like().apply {
+                        user_ = me
+                        publication_ = post
+                        createdAt_ = NGomaTm.nowLocalDateTime()
+                    }.save()
+                    val snapshot = buildSnapshot()
+                    val postInfo = singlePostMap(post, me)
+                    val response = snapshot + mapOf(
+                        "postId" to post._id_.toInt(),
+                        "likeCount" to postInfo["likeCount"],
+                        "isLikedByCurrentUser" to true
+                    )
+                    TGate.main {
+                        emitSignal("social")
+                        result.success(response)
+                    }
+                }
+            }
+            "removePostLike", "unlikePost" -> {
+                val postId = (call.argument<Number>("postId")?.toLong()) ?: 0L
+                TGate.data {
+                    val me = NGomaTm.currentUserOrNull()
+                    if (me == null) {
+                        TGate.main { result.error("AUTH_REQUIRED", "Session requise.", null) }
+                        return@data
+                    }
+                    val post = Publication.tms.get(postId)
+                    if (post == null) {
+                        TGate.main { result.error("NOT_FOUND", "Publication introuvable.", null) }
+                        return@data
+                    }
+                    val l = Like.tms.lambda
+                    val existing = Like.tms.with(l).lazy().filter(l.publication eq post).build()
+                        .filter { it.user.available() && it.user_._id_ == me._id_ }
+                    existing.forEach { it.delete() }
+                    val snapshot = buildSnapshot()
+                    val postInfo = singlePostMap(post, me)
+                    val response = snapshot + mapOf(
+                        "postId" to post._id_.toInt(),
+                        "likeCount" to postInfo["likeCount"],
+                        "isLikedByCurrentUser" to false
+                    )
+                    TGate.main {
+                        emitSignal("social")
+                        result.success(response)
                     }
                 }
             }
@@ -238,19 +380,27 @@ class SocialChannelHandler(
                     val l = Like.tms.lambda
                     val existing = Like.tms.with(l).lazy().filter(l.publication eq post).build()
                         .filter { it.user.available() && it.user_._id_ == me._id_ }
-                    if (existing.isNotEmpty()) {
+                    val nowLiked = if (existing.isNotEmpty()) {
                         existing.forEach { it.delete() }
+                        false
                     } else {
                         Like().apply {
                             user_ = me
                             publication_ = post
                             createdAt_ = NGomaTm.nowLocalDateTime()
                         }.save()
+                        true
                     }
                     val snapshot = buildSnapshot()
+                    val postInfo = singlePostMap(post, me)
+                    val response = snapshot + mapOf(
+                        "postId" to post._id_.toInt(),
+                        "likeCount" to postInfo["likeCount"],
+                        "isLikedByCurrentUser" to nowLiked
+                    )
                     TGate.main {
-                        eventSink?.success("social")
-                        result.success(snapshot)
+                        emitSignal("social")
+                        result.success(response)
                     }
                 }
             }
@@ -401,6 +551,85 @@ class SocialChannelHandler(
     )
 
     context(_: TmsScope)
+    private fun postMediaType(mediaPath: String): String = when {
+        mediaPath.isBlank() -> ""
+        Regex("\\.(jpe?g|png|gif|webp|bmp|heic)$", RegexOption.IGNORE_CASE).containsMatchIn(mediaPath) -> "image"
+        else -> "video"
+    }
+
+    context(_: TmsScope)
+    private fun postMap(
+        p: Publication,
+        me: User?,
+        likesSet: Set<Int>,
+        commentCount: Int
+    ): Map<String, Any?> {
+        val author = if (p.author.available()) p.author_ else null
+        val likesList = likesSet.toList()
+        val isLiked = me != null && likesSet.contains(me._id_.toInt())
+        return mapOf(
+            "id" to p._id_.toInt(),
+            "authorId" to (author?._id_?.toInt() ?: 0),
+            "authorName" to (author?.displayName_?.ifBlank { author.username_.ifBlank { "Utilisateur" } } ?: "Utilisateur"),
+            "authorAvatarPath" to author?.avatarPath_.orEmpty(),
+            "caption" to p.caption_,
+            "mediaPath" to p.mediaPath_,
+            "mediaType" to postMediaType(p.mediaPath_),
+            "time" to NGomaTm.toEpochMillis(p.createdAt_),
+            "edited" to p.edited_,
+            "likes" to likesList,
+            "likeCount" to likesList.size,
+            "isLikedByCurrentUser" to isLiked,
+            "commentCount" to commentCount
+        )
+    }
+
+    context(_: TmsScope)
+    private fun singlePostMap(post: Publication, me: User?): Map<String, Any?> {
+        val l = Like.tms.lambda
+        val likesSet = Like.tms.with(l).lazy().filter(l.publication eq post).build()
+            .mapNotNullTo(linkedSetOf()) { if (it.user.available()) it.user_._id_.toInt() else null }
+        val c = Comment.tms.lambda
+        val commentCount = Comment.tms.with(c).lazy().filter(c.publication eq post).build()
+            .count { !it.deleted_ }
+        return postMap(post, me, likesSet, commentCount)
+    }
+
+    context(_: TmsScope)
+    private fun buildEnrichedPosts(
+        publications: List<Publication>,
+        me: User?
+    ): List<Map<String, Any?>> {
+        val postLikes = mutableMapOf<Long, MutableSet<Int>>()
+        Like.tms.all().forEach { like ->
+            if (like.user.available() && like.publication.available()) {
+                postLikes.getOrPut(like.publication_._id_) { linkedSetOf() }
+                    .add(like.user_._id_.toInt())
+            }
+        }
+        val commentCounts = mutableMapOf<Long, Int>()
+        Comment.tms.all().forEach { comment ->
+            if (!comment.deleted_ && comment.publication.available()) {
+                val postId = comment.publication_._id_
+                commentCounts[postId] = (commentCounts[postId] ?: 0) + 1
+            }
+        }
+        return publications
+            .sortedWith(
+                compareByDescending<Publication> { NGomaTm.toEpochMillis(it.createdAt_) }
+                    .thenByDescending { it._id_ }
+            )
+            .map { p ->
+                postMap(
+                    p = p,
+                    me = me,
+                    likesSet = postLikes[p._id_].orEmpty(),
+                    commentCount = commentCounts[p._id_] ?: 0
+                )
+            }
+    }
+
+    context(_: TmsScope)
     private fun buildSnapshot(): Map<String, Any?> {
         val me = NGomaTm.currentUserOrNull()
         val allUsers = User.tms.all()
@@ -410,32 +639,15 @@ class SocialChannelHandler(
 
         val userMaps = orderedUsers.map { socialUserMap(it) }
 
-        val allLikes = Like.tms.all()
-        val postLikes = mutableMapOf<Long, MutableSet<Int>>()
         val commentLikes = mutableMapOf<Long, MutableSet<Int>>()
-        allLikes.forEach { like ->
+        Like.tms.all().forEach { like ->
             val userId = if (like.user.available()) like.user_._id_.toInt() else return@forEach
-            if (like.publication.available()) {
-                postLikes.getOrPut(like.publication_._id_) { linkedSetOf() }.add(userId)
-            }
             if (like.comment.available()) {
                 commentLikes.getOrPut(like.comment_._id_) { linkedSetOf() }.add(userId)
             }
         }
 
-        val postMaps = Publication.tms.all()
-            .sortedByDescending { NGomaTm.toEpochMillis(it.createdAt_) }
-            .map { p ->
-                mapOf(
-                    "id" to p._id_.toInt(),
-                    "authorId" to if (p.author.available()) p.author_._id_.toInt() else 0,
-                    "caption" to p.caption_,
-                    "mediaPath" to p.mediaPath_,
-                    "time" to NGomaTm.toEpochMillis(p.createdAt_),
-                    "edited" to p.edited_,
-                    "likes" to (postLikes[p._id_]?.toList() ?: emptyList<Int>())
-                )
-            }
+        val postMaps = buildEnrichedPosts(Publication.tms.all(), me)
 
         val commentMaps = Comment.tms.all()
             .sortedBy { NGomaTm.toEpochMillis(it.createdAt_) }

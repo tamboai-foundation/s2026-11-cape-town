@@ -100,32 +100,75 @@ class PostMiniature extends StatelessWidget {
   const PostMiniature({super.key, required this.post});
 
   @override
-  Widget build(BuildContext context) => Container(
-    decoration: BoxDecoration(
-      gradient: postGradient(post.id),
+  Widget build(BuildContext context) {
+    final hasImageFile =
+        post.hasMedia && post.isImage && File(post.mediaPath).existsSync();
+    final countsText = post.commentCount != null
+        ? '❤️ ${post.likeCount} · 💬 ${post.commentCount}'
+        : '❤️ ${post.likeCount}';
+    return ClipRRect(
       borderRadius: BorderRadius.circular(16),
-    ),
-    padding: const EdgeInsets.all(10),
-    alignment: Alignment.bottomLeft,
-    child: Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          post.caption.isEmpty ? 'Vidéo' : post.caption,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
-          ),
+      child: Container(
+        decoration: BoxDecoration(
+          gradient: postGradient(post.id),
+          image: hasImageFile
+              ? DecorationImage(
+                  image: FileImage(File(post.mediaPath)),
+                  fit: BoxFit.cover,
+                )
+              : null,
         ),
-        Text(
-          '❤️ ${post.likes.length}',
-          style: const TextStyle(color: Colors.white70, fontSize: 12),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            if (post.hasMedia && !post.isImage)
+              const Positioned(
+                top: 8,
+                right: 8,
+                child: Icon(
+                  Icons.play_circle_outline,
+                  color: Colors.white,
+                  size: 20,
+                ),
+              ),
+            Container(
+              decoration: hasImageFile
+                  ? const BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [Colors.transparent, Color(0xAA000000)],
+                      ),
+                    )
+                  : null,
+              padding: const EdgeInsets.all(10),
+              alignment: Alignment.bottomLeft,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    post.caption.isEmpty
+                        ? (post.isImage ? 'Photo' : 'Vidéo')
+                        : post.caption,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  Text(
+                    countsText,
+                    style: const TextStyle(color: Colors.white70, fontSize: 11),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
-      ],
-    ),
-  );
+      ),
+    );
+  }
 }

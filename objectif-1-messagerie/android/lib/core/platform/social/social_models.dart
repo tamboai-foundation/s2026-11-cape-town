@@ -1,4 +1,4 @@
-﻿/// Modèles d'interface du Module 1 SI (utilisateurs, publications vidéo, commentaires).
+/// Modèles d'interface du Module 1 SI (utilisateurs, publications vidéo, commentaires).
 /// Ce sont les objets que les écrans affichent : à alimenter depuis VOS modèles TModeler.
 library;
 
@@ -36,6 +36,8 @@ class SocialUser {
 class VideoPost {
   final int id;
   final int authorId;
+  final String authorName;
+  final String? authorAvatarPath;
   final String caption;
   final String mediaPath;
   final DateTime time;
@@ -46,26 +48,53 @@ class VideoPost {
 
   /// Identifiants des utilisateurs qui ont aimé la publication.
   final Set<int> likes;
+  final int? _likeCount;
+  final bool? _isLikedByCurrentUser;
+  final int? commentCount;
+
+  int get likeCount => _likeCount ?? likes.length;
+  bool isLikedBy(int userId) => _isLikedByCurrentUser ?? likes.contains(userId);
 
   const VideoPost({
     required this.id,
     required this.authorId,
+    this.authorName = '',
+    this.authorAvatarPath,
     required this.caption,
     this.mediaPath = '',
     required this.time,
     this.edited = false,
     this.likes = const {},
-  });
+    int? likeCount,
+    bool? isLikedByCurrentUser,
+    this.commentCount,
+  })  : _likeCount = likeCount,
+        _isLikedByCurrentUser = isLikedByCurrentUser;
 
-  VideoPost copyWith({String? caption, bool? edited, Set<int>? likes}) =>
+  VideoPost copyWith({
+    String? authorName,
+    String? authorAvatarPath,
+    String? caption,
+    String? mediaPath,
+    bool? edited,
+    Set<int>? likes,
+    int? likeCount,
+    bool? isLikedByCurrentUser,
+    int? commentCount,
+  }) =>
       VideoPost(
         id: id,
         authorId: authorId,
+        authorName: authorName ?? this.authorName,
+        authorAvatarPath: authorAvatarPath ?? this.authorAvatarPath,
         caption: caption ?? this.caption,
-        mediaPath: mediaPath,
+        mediaPath: mediaPath ?? this.mediaPath,
         time: time,
         edited: edited ?? this.edited,
         likes: likes ?? this.likes,
+        likeCount: likeCount ?? _likeCount,
+        isLikedByCurrentUser: isLikedByCurrentUser ?? _isLikedByCurrentUser,
+        commentCount: commentCount ?? this.commentCount,
       );
 }
 

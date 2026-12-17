@@ -1,8 +1,11 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:ngoma/core/architecture/error_handling.dart';
 import 'package:ngoma/core/platform/social/social_bridge.dart';
 import 'package:video_player/video_player.dart';
 import 'package:ngoma_design/ngoma_design.dart';
@@ -88,9 +91,23 @@ class _VideosScreenState extends ConsumerState<VideosScreen> {
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            _TopTab(label: 'Pour vous', on: !_mineOnly, onTap: () => setState(() => _mineOnly = false)),
+                            _TopTab(
+                              label: 'Pour vous',
+                              on: !_mineOnly,
+                              onTap: () {
+                                setState(() => _mineOnly = false);
+                                unawaited(bridge.getFeed());
+                              },
+                            ),
                             const SizedBox(width: 18),
-                            _TopTab(label: 'Mes vidéos', on: _mineOnly, onTap: () => setState(() => _mineOnly = true)),
+                            _TopTab(
+                              label: 'Mes vidéos',
+                              on: _mineOnly,
+                              onTap: () {
+                                setState(() => _mineOnly = true);
+                                unawaited(bridge.getPostsByUser(users.me.id));
+                              },
+                            ),
                           ],
                         ),
                       ),
@@ -151,6 +168,14 @@ class _VideoPage extends StatelessWidget {
     required this.users,
   });
 
+  void _showError(BuildContext context, Object error, String fallback) {
+    if (!context.mounted) return;
+    final message = error is PlatformException
+        ? (error.message ?? error.code)
+        : fallback;
+    NgomaSnackbar.showError(context, message);
+  }
+
   Future<void> _edit(BuildContext context) async {
     final controller = TextEditingController(text: post.caption);
     final caption = await showDialog<String>(
@@ -165,7 +190,17 @@ class _VideoPage extends StatelessWidget {
       ),
     );
     controller.dispose();
-    if (caption != null) bridge.editPost(post.id, caption);
+    if (caption == null) return;
+    try {
+      await bridge.editPost(post.id, caption);
+      if (context.mounted) {
+        NgomaSnackbar.showSuccess(context, 'Publication modifiée.');
+      }
+    } catch (error) {
+      if (context.mounted) {
+        _showError(context, error, 'Impossible de modifier cette publication.');
+      }
+    }
   }
 
   Future<void> _remove(BuildContext context) async {
@@ -179,36 +214,67 @@ class _VideoPage extends StatelessWidget {
         ],
       ),
     );
-    if (ok == true) bridge.removePost(post.id);
+    if (ok != true) return;
+    try {
+      await bridge.removePost(post.id);
+      if (context.mounted) {
+        NgomaSnackbar.showSuccess(context, 'Publication supprimée.');
+      }
+    } catch (error) {
+      if (context.mounted) {
+        _showError(context, error, 'Impossible de supprimer cette publication.');
+      }
+    }
   }
+
+  Future<void> _toggleLike(BuildContext context) async {
+    try {
+      await bridge.toggleLike(post.id);
+    } catch (error) {
+      if (context.mounted) {
+        _showError(context, error, 'Impossible de mettre à jour le J\'aime.');
+      }
+    }
+  }
+
+  Widget _captionCard() => Container(
+        decoration: BoxDecoration(gradient: postGradient(post.id)),
+        alignment: Alignment.center,
+        padding: const EdgeInsets.symmetric(horizontal: 40),
+        child: Text(
+          post.caption,
+          textAlign: TextAlign.center,
+          style: const TextStyle(color: Colors.white, fontSize: 26, fontWeight: FontWeight.w800),
+        ),
+      );
 
   @override
   Widget build(BuildContext context) {
     final me = users.me.id;
-    final author = users.user(post.authorId)?.name ?? 'Utilisateur';
-    final liked = post.likes.contains(me);
-    final count = bridge.comments(post.id).where((c) => !c.deleted).length;
+    final authorUser = users.user(post.authorId);
+    final author = post.authorName.isNotEmpty
+        ? post.authorName
+        : (authorUser?.name ?? 'Utilisateur');
+    final authorAvatar = post.authorAvatarPath ?? authorUser?.avatarPath;
+    final liked = post.isLikedBy(me);
+    final count = post.commentCount ??
+        bridge.comments(post.id).where((c) => !c.deleted).length;
     return Stack(
       fit: StackFit.expand,
       children: [
         if (post.hasMedia && post.isImage)
           ColoredBox(
             color: Colors.black,
-            child: Image.file(File(post.mediaPath), fit: BoxFit.contain),
+            child: Image.file(
+              File(post.mediaPath),
+              fit: BoxFit.contain,
+              errorBuilder: (_, _, _) => _captionCard(),
+            ),
           )
         else if (post.hasMedia)
-          _PostVideo(path: post.mediaPath, active: active)
+          _PostVideo(path: post.mediaPath, active: active, fallback: _captionCard())
         else
-          Container(
-            decoration: BoxDecoration(gradient: postGradient(post.id)),
-            alignment: Alignment.center,
-            padding: const EdgeInsets.symmetric(horizontal: 40),
-            child: Text(
-              post.caption,
-              textAlign: TextAlign.center,
-              style: const TextStyle(color: Colors.white, fontSize: 26, fontWeight: FontWeight.w800),
-            ),
-          ),
+          _captionCard(),
         Positioned(
           left: 0,
           right: 0,
@@ -228,7 +294,7 @@ class _VideoPage extends StatelessWidget {
               children: [
                 Row(
                   children: [
-                    SocialAvatar(name: author, size: 32),
+                    SocialAvatar(name: author, avatarPath: authorAvatar, size: 32),
                     const SizedBox(width: 8),
                     Text(author, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700)),
                     const SizedBox(width: 8),
@@ -254,8 +320,8 @@ class _VideoPage extends StatelessWidget {
             children: [
               _Action(
                 icon: liked ? '❤️' : '🤍',
-                label: '${post.likes.length}',
-                onTap: () => bridge.toggleLike(post.id),
+                label: '${post.likeCount}',
+                onTap: () => _toggleLike(context),
               ),
               const SizedBox(height: 18),
               _Action(
@@ -306,54 +372,73 @@ class _Action extends StatelessWidget {
 class _PostVideo extends StatefulWidget {
   final String path;
   final bool active;
+  final Widget fallback;
 
-  const _PostVideo({required this.path, required this.active});
+  const _PostVideo({
+    required this.path,
+    required this.active,
+    required this.fallback,
+  });
 
   @override
   State<_PostVideo> createState() => _PostVideoState();
 }
 
 class _PostVideoState extends State<_PostVideo> {
-  late final VideoPlayerController _controller;
+  VideoPlayerController? _controller;
   bool _ready = false;
+  bool _failed = false;
 
   @override
   void initState() {
     super.initState();
-    _controller = VideoPlayerController.file(File(widget.path))
-      ..setLooping(true)
-      ..initialize().then((_) {
-        if (!mounted) return;
-        setState(() => _ready = true);
-        if (widget.active) _controller.play();
-      });
+    final file = File(widget.path);
+    if (!file.existsSync()) {
+      _failed = true;
+      return;
+    }
+    final controller = VideoPlayerController.file(file)..setLooping(true);
+    _controller = controller;
+    controller.initialize().then((_) {
+      if (!mounted) return;
+      setState(() => _ready = true);
+      if (widget.active) controller.play();
+    }).catchError((_) {
+      if (!mounted) return;
+      setState(() => _failed = true);
+    });
   }
 
   @override
   void didUpdateWidget(covariant _PostVideo old) {
     super.didUpdateWidget(old);
-    if (!_ready) return;
-    widget.active ? _controller.play() : _controller.pause();
+    final controller = _controller;
+    if (!_ready || controller == null) return;
+    widget.active ? controller.play() : controller.pause();
   }
 
   @override
   void dispose() {
-    _controller.dispose();
+    _controller?.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => ColoredBox(
-    color: Colors.black,
-    child: _ready
-        ? Center(
-            child: AspectRatio(
-              aspectRatio: _controller.value.aspectRatio,
-              child: VideoPlayer(_controller),
-            ),
-          )
-        : const Center(child: CircularProgressIndicator(color: Colors.white)),
-  );
+  Widget build(BuildContext context) {
+    if (_failed) return widget.fallback;
+    final controller = _controller;
+    return ColoredBox(
+      color: Colors.black,
+      child: _ready && controller != null
+          ? Center(
+              child: AspectRatio(
+                aspectRatio: controller.value.aspectRatio,
+                child: VideoPlayer(controller),
+              ),
+            )
+          : const Center(child: CircularProgressIndicator(color: Colors.white)),
+    );
+  }
 }
 
 /// Commentaires et réponses d'une publication : ajouter, répondre, aimer, modifier et supprimer les siens.
@@ -575,6 +660,12 @@ class PublishScreen extends ConsumerStatefulWidget {
 class _PublishScreenState extends ConsumerState<PublishScreen> {
   final TextEditingController _caption = TextEditingController();
   String? _path;
+  bool _publishing = false;
+
+  bool get _isImage =>
+      _path != null &&
+      RegExp(r'\.(jpe?g|png|gif|webp|bmp|heic)$', caseSensitive: false)
+          .hasMatch(_path!);
 
   @override
   void dispose() {
@@ -583,26 +674,62 @@ class _PublishScreenState extends ConsumerState<PublishScreen> {
   }
 
   Future<void> _pick() async {
+    if (_publishing) return;
     final file = await ImagePicker().pickMedia();
-    if (file != null) setState(() => _path = file.path);
+    if (file != null && mounted) setState(() => _path = file.path);
+  }
+
+  Future<void> _submit() async {
+    if (_publishing) return;
+    setState(() => _publishing = true);
+    try {
+      await ref.read(videoBridgeProvider).publish(
+            caption: _caption.text,
+            mediaPath: _path,
+          );
+      if (!mounted) return;
+      NgomaSnackbar.showSuccess(context, 'Publication ajoutée.');
+      Navigator.of(context).pop(true);
+    } catch (error) {
+      if (!mounted) return;
+      final message = error is PlatformException
+          ? (error.message ?? error.code)
+          : 'Impossible de publier pour l\'instant.';
+      NgomaSnackbar.showError(context, message);
+    } finally {
+      if (mounted) setState(() => _publishing = false);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final canPublish = _path != null || _caption.text.trim().isNotEmpty;
+    final canPublish =
+        !_publishing && (_path != null || _caption.text.trim().isNotEmpty);
     return Scaffold(
       appBar: AppBar(title: const Text('Publier')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
           OutlinedButton.icon(
-            onPressed: _pick,
+            onPressed: _publishing ? null : _pick,
             icon: const Icon(Icons.perm_media_outlined),
             label: Text(_path == null ? 'Ajouter une photo ou une vidéo (facultatif)' : _path!.split(RegExp(r'[\\/]')).last),
           ),
+          if (_path != null && _isImage && File(_path!).existsSync()) ...[
+            const SizedBox(height: 12),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: Image.file(
+                File(_path!),
+                height: 200,
+                fit: BoxFit.cover,
+              ),
+            ),
+          ],
           const SizedBox(height: 14),
           TextField(
             controller: _caption,
+            enabled: !_publishing,
             minLines: 2,
             maxLines: 4,
             onChanged: (_) => setState(() {}),
@@ -614,13 +741,8 @@ class _PublishScreenState extends ConsumerState<PublishScreen> {
               backgroundColor: NgomaColors.brand,
               minimumSize: const Size.fromHeight(48),
             ),
-            onPressed: canPublish
-                ? () {
-                    ref.read(videoBridgeProvider).publish(caption: _caption.text, mediaPath: _path);
-                    Navigator.of(context).pop(true);
-                  }
-                : null,
-            child: const Text('Publier'),
+            onPressed: canPublish ? _submit : null,
+            child: Text(_publishing ? 'Publication...' : 'Publier'),
           ),
         ],
       ),

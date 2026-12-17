@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -93,12 +95,23 @@ class _PeopleScreenState extends ConsumerState<PeopleScreen> {
 }
 
 /// Profil d'une personne : description, vidéos publiées, bouton « Écrire un message ».
-class UserDetailScreen extends ConsumerWidget {
+class UserDetailScreen extends ConsumerStatefulWidget {
   final int userId;
 
   const UserDetailScreen({super.key, required this.userId});
 
-  Future<void> _write(BuildContext context, WidgetRef ref, SocialUser user) async {
+  @override
+  ConsumerState<UserDetailScreen> createState() => _UserDetailScreenState();
+}
+
+class _UserDetailScreenState extends ConsumerState<UserDetailScreen> {
+  @override
+  void initState() {
+    super.initState();
+    unawaited(ref.read(videoBridgeProvider).getPostsByUser(widget.userId));
+  }
+
+  Future<void> _write(SocialUser user) async {
     final messenger = ScaffoldMessenger.of(context);
     final router = GoRouter.of(context);
     try {
@@ -114,13 +127,13 @@ class UserDetailScreen extends ConsumerWidget {
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final users = ref.watch(usersBridgeProvider);
     final videos = ref.watch(videoBridgeProvider);
     return ListenableBuilder(
       listenable: Listenable.merge([users, videos]),
       builder: (context, _) {
-        final user = users.user(userId);
+        final user = users.user(widget.userId);
         if (user == null) {
           return Scaffold(
             appBar: AppBar(),
@@ -163,7 +176,7 @@ class UserDetailScreen extends ConsumerWidget {
                       padding: const EdgeInsets.only(top: 12),
                       child: FilledButton(
                         style: FilledButton.styleFrom(backgroundColor: NgomaColors.brand),
-                        onPressed: () => _write(context, ref, user),
+                        onPressed: () => _write(user),
                         child: const Text('Écrire un message'),
                       ),
                     ),
