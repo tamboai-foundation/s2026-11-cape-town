@@ -264,6 +264,9 @@ class MessagingChannelHandler(
                 val replyToId = call.argument<Number>("replyToId")?.toLong()
                 val attachmentIds = (call.argument<List<*>>("attachmentIds") ?: emptyList<Any>())
                     .mapNotNull { (it as? Number)?.toLong() }
+                val directMediaPath = (call.argument<String>("mediaPath") ?: "").trim()
+                val directMediaType = (call.argument<String>("mediaType") ?: "file").trim()
+                val directMediaLabel = (call.argument<String>("mediaLabel") ?: "").trim()
 
                 TGate.data {
                     val me = NGomaTm.currentUserOrNull()
@@ -296,7 +299,7 @@ class MessagingChannelHandler(
                         }
                     }
 
-                    if (text.isEmpty() && attachmentIds.isEmpty()) {
+                    if (text.isEmpty() && attachmentIds.isEmpty() && directMediaPath.isEmpty()) {
                         TGate.main { result.error("VALIDATION_FAILED", "Message vide.", null) }
                         return@data
                     }
@@ -311,6 +314,10 @@ class MessagingChannelHandler(
                     } else null
 
                     val firstDraft = attachmentIds.firstNotNullOfOrNull { draftAttachments.remove(it) }
+                    val rawMediaPath = firstDraft?.sourceUri ?: directMediaPath
+                    val persistedMediaPath = if (rawMediaPath.isNotEmpty()) {
+                        NGomaTm.persistLocalMedia(rawMediaPath, "messages")
+                    } else ""
                     val now = NGomaTm.nowLocalDateTime()
                     val msg = Message().apply {
                         content_ = text
@@ -320,10 +327,17 @@ class MessagingChannelHandler(
                         type_ = "text"
                         if (firstDraft != null) {
                             mediaType_ = firstDraft.type
-                            mediaPath_ = firstDraft.sourceUri
+                            mediaPath_ = persistedMediaPath
                             mediaLabel_ = firstDraft.label
-                            if (File(firstDraft.sourceUri).exists()) {
-                                NGomaTm.setMessageMediaFile(this, firstDraft.sourceUri)
+                            if (File(persistedMediaPath).exists()) {
+                                NGomaTm.setMessageMediaFile(this, persistedMediaPath)
+                            }
+                        } else if (persistedMediaPath.isNotEmpty()) {
+                            mediaType_ = directMediaType.ifEmpty { "file" }
+                            mediaPath_ = persistedMediaPath
+                            mediaLabel_ = directMediaLabel.ifEmpty { File(persistedMediaPath).name }
+                            if (File(persistedMediaPath).exists()) {
+                                NGomaTm.setMessageMediaFile(this, persistedMediaPath)
                             }
                         }
                         clientMessageId_ = clientMessageId ?: 0L
@@ -332,9 +346,10 @@ class MessagingChannelHandler(
                         updatedAt_ = now
                     }.also { it.save() }
 
-                    conv.updatedAt_ = now
+                    if (conv.participants.exists() && conv.participants_.none { it._id_ == me._id_ }) {
+                        conv.participants_ = conv.participants_ + me
+                    }
                     conv.draft_ = ""
-                    conv.update()
                     applyMessageActivity(me, conv, now)
 
                     val payload = messageMap(msg, me)
@@ -1110,6 +1125,7 @@ class MessagingChannelHandler(
                 msg._id_ !in hidden &&
                     (bound == 0L || NGomaTm.toEpochMillis(msg.createdAt_) > bound)
             }
+            .sortedWith(compareBy({ NGomaTm.toEpochMillis(it.createdAt_) }, { it._id_ }))
     }
 
     context(_: TmsScope)
@@ -1245,8 +1261,11 @@ class MessagingChannelHandler(
 
         return mapOf(
             "id" to msg._id_.toInt(),
+            "seq" to msg._id_.toInt(),
             "clientMessageId" to msg.clientMessageId_.takeIf { it != 0L }?.toInt(),
             "conversationId" to if (msg.conversation.available()) msg.conversation_._id_.toInt() else 0,
+            "senderId" to if (msg.sender.available()) msg.sender_._id_.toInt() else null,
+            "senderAvatarPath" to if (msg.sender.available()) msg.sender_.avatarPath_.ifBlank { null } else null,
             "content" to msg.content_,
             "type" to msg.type_,
             "senderLabel" to senderLabel,

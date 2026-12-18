@@ -42,6 +42,31 @@ class SocialNativeStore extends ChangeNotifier {
     }
   }
 
+  VideoPost _parsePost(Map<String, dynamic> item) {
+    final likes = {
+      for (final id in item['likes'] as List? ?? const [])
+        if (id is num) id.toInt(),
+    };
+    final rawAuthorAvatar = (item['authorAvatarPath'] as String?)?.trim();
+    return VideoPost(
+      id: (item['id'] as num).toInt(),
+      authorId: (item['authorId'] as num).toInt(),
+      authorName: item['authorName'] as String? ?? '',
+      authorAvatarPath:
+          (rawAuthorAvatar == null || rawAuthorAvatar.isEmpty) ? null : rawAuthorAvatar,
+      caption: item['caption'] as String? ?? '',
+      mediaPath: item['mediaPath'] as String? ?? '',
+      time: DateTime.fromMillisecondsSinceEpoch(
+        ((item['time'] as num?) ?? 0).toInt(),
+      ),
+      edited: item['edited'] as bool? ?? false,
+      likes: likes,
+      likeCount: (item['likeCount'] as num?)?.toInt() ?? likes.length,
+      isLikedByCurrentUser: item['isLikedByCurrentUser'] as bool?,
+      commentCount: (item['commentCount'] as num?)?.toInt(),
+    );
+  }
+
   void _applySnapshot(Map<String, dynamic> raw) {
     _meId = (raw['meId'] as num?)?.toInt();
 
@@ -72,21 +97,7 @@ class SocialNativeStore extends ChangeNotifier {
     final rawPosts = raw['posts'] as List? ?? const [];
     _posts = [
       for (final item in rawPosts)
-        if (item is Map)
-          VideoPost(
-            id: (item['id'] as num).toInt(),
-            authorId: (item['authorId'] as num).toInt(),
-            caption: item['caption'] as String? ?? '',
-            mediaPath: item['mediaPath'] as String? ?? '',
-            time: DateTime.fromMillisecondsSinceEpoch(
-              ((item['time'] as num?) ?? 0).toInt(),
-            ),
-            edited: item['edited'] as bool? ?? false,
-            likes: {
-              for (final id in item['likes'] as List? ?? const [])
-                if (id is num) id.toInt(),
-            },
-          ),
+        if (item is Map) _parsePost(Map<String, dynamic>.from(item)),
     ];
 
     final rawComments = raw['comments'] as List? ?? const [];
@@ -123,6 +134,19 @@ class SocialNativeStore extends ChangeNotifier {
       if (raw != null) _applySnapshot(raw);
     } on PlatformException {
       await refresh();
+    }
+  }
+
+  Future<void> _invokeAndApplyOrRethrow(
+      String method, [
+        Map<String, Object?>? args,
+      ]) async {
+    try {
+      final raw = await _channel.invokeMapMethod<String, dynamic>(method, args);
+      if (raw != null) _applySnapshot(raw);
+    } on PlatformException {
+      await refresh();
+      rethrow;
     }
   }
 
@@ -194,78 +218,121 @@ class SocialNativeStore extends ChangeNotifier {
   List<VideoPost> userPosts(int userId) =>
       feed().where((p) => p.authorId == userId).toList();
 
-  VideoPost publish({required String caption, String? mediaPath}) {
+  Future<List<VideoPost>> getFeed() async {
+    try {
+      final raw = await _channel.invokeListMethod<dynamic>('getFeed');
+      if (raw == null) return feed();
+      final parsed = [
+        for (final item in raw)
+          if (item is Map) _parsePost(Map<String, dynamic>.from(item)),
+      ];
+      _posts = parsed;
+      notifyListeners();
+      return feed();
+    } on MissingPluginException {
+      return feed();
+    }
+  }
+
+  Future<List<VideoPost>> getPostsByUser(int userId) async {
+    if (userId <= 0) return const [];
+    try {
+      final raw = await _channel.invokeListMethod<dynamic>(
+        'getPostsByUser',
+        {'userId': userId},
+      );
+      if (raw == null) return userPosts(userId);
+      final parsed = [
+        for (final item in raw)
+          if (item is Map) _parsePost(Map<String, dynamic>.from(item)),
+      ];
+      final others = _posts.where((p) => p.authorId != userId);
+      _posts = [...parsed, ...others];
+      notifyListeners();
+      return [...parsed]..sort((a, b) => b.time.compareTo(a.time));
+    } on MissingPluginException {
+      return userPosts(userId);
+    }
+  }
+
+  Future<VideoPost> publish({required String caption, String? mediaPath}) async {
     final cleanCaption = caption.trim();
     final cleanPath = (mediaPath ?? '').trim();
-    final optimistic = VideoPost(
-      id: _tempId--,
-      authorId: me.id,
-      caption: cleanCaption,
-      mediaPath: cleanPath,
-      time: DateTime.now(),
-    );
-    _posts = [optimistic, ..._posts];
-    notifyListeners();
-
-    unawaited(() async {
-      try {
-        final raw = await _channel.invokeMapMethod<String, dynamic>(
-          'publishPost',
-          {'caption': cleanCaption, 'mediaPath': cleanPath},
-        );
-        final snap = raw?['snapshot'];
-        if (snap is Map) {
-          _applySnapshot(Map<String, dynamic>.from(snap));
-        } else {
-          await refresh();
-        }
-      } on PlatformException {
+    try {
+      final raw = await _channel.invokeMapMethod<String, dynamic>(
+        'publishPost',
+        {'caption': cleanCaption, 'mediaPath': cleanPath},
+      );
+      final snap = raw?['snapshot'];
+      if (snap is Map) {
+        _applySnapshot(Map<String, dynamic>.from(snap));
+      } else {
         await refresh();
       }
-    }());
-    return optimistic;
+      final postRaw = raw?['post'];
+      if (postRaw is Map) {
+        return _parsePost(Map<String, dynamic>.from(postRaw));
+      }
+      final postId = (raw?['postId'] as num?)?.toInt();
+      if (postId != null) {
+        for (final p in _posts) {
+          if (p.id == postId) return p;
+        }
+      }
+      return VideoPost(
+        id: postId ?? _tempId--,
+        authorId: me.id,
+        caption: cleanCaption,
+        mediaPath: cleanPath,
+        time: DateTime.now(),
+      );
+    } on PlatformException {
+      await refresh();
+      rethrow;
+    }
   }
 
-  void editPost(int postId, String caption) {
-    final meId = me.id;
+  Future<void> editPost(int postId, String caption) async {
     final clean = caption.trim();
-    _posts = [
-      for (final p in _posts)
-        if (p.id == postId && p.authorId == meId)
-          p.copyWith(caption: clean, edited: true)
-        else
-          p,
-    ];
-    notifyListeners();
-    unawaited(_invokeAndApply('editPost', {'postId': postId, 'caption': clean}));
+    await _invokeAndApplyOrRethrow('editPost', {
+      'postId': postId,
+      'caption': clean,
+    });
   }
 
-  void removePost(int postId) {
-    final meId = me.id;
-    if (!_posts.any((p) => p.id == postId && p.authorId == meId)) return;
-    _posts = _posts.where((p) => p.id != postId).toList();
-    _comments = _comments.where((c) => c.postId != postId).toList();
-    notifyListeners();
-    unawaited(_invokeAndApply('deletePost', {'postId': postId}));
+  Future<void> removePost(int postId) async {
+    await _invokeAndApplyOrRethrow('deletePost', {'postId': postId});
   }
 
-  void toggleLike(int postId) {
+  Future<void> toggleLike(int postId) async {
     final meId = me.id;
-    if (meId <= 0) return;
-    _posts = [
-      for (final p in _posts)
-        if (p.id == postId)
-          p.copyWith(
-            likes: p.likes.contains(meId)
-                ? ({...p.likes}..remove(meId))
-                : ({...p.likes, meId}),
-          )
-        else
-          p,
-    ];
-    notifyListeners();
-    unawaited(_invokeAndApply('togglePostLike', {'postId': postId}));
+    if (meId > 0) {
+      _posts = [
+        for (final p in _posts)
+          if (p.id == postId)
+            () {
+              final nextLikes = p.likes.contains(meId)
+                  ? ({...p.likes}..remove(meId))
+                  : ({...p.likes, meId});
+              return p.copyWith(
+                likes: nextLikes,
+                likeCount: nextLikes.length,
+                isLikedByCurrentUser: nextLikes.contains(meId),
+              );
+            }()
+          else
+            p,
+      ];
+      notifyListeners();
+    }
+    await _invokeAndApplyOrRethrow('togglePostLike', {'postId': postId});
   }
+
+  Future<void> addLike(int postId) =>
+      _invokeAndApplyOrRethrow('addPostLike', {'postId': postId});
+
+  Future<void> removeLike(int postId) =>
+      _invokeAndApplyOrRethrow('removePostLike', {'postId': postId});
 
   List<PostComment> comments(int postId) =>
       _comments.where((c) => c.postId == postId).toList()
@@ -398,18 +465,31 @@ class VideoBridgeNative implements VideoBridge {
   List<VideoPost> userPosts(int userId) => _store.userPosts(userId);
 
   @override
-  VideoPost publish({required String caption, String? mediaPath}) =>
+  Future<List<VideoPost>> getFeed() => _store.getFeed();
+
+  @override
+  Future<List<VideoPost>> getPostsByUser(int userId) =>
+      _store.getPostsByUser(userId);
+
+  @override
+  Future<VideoPost> publish({required String caption, String? mediaPath}) =>
       _store.publish(caption: caption, mediaPath: mediaPath);
 
   @override
-  void editPost(int postId, String caption) =>
+  Future<void> editPost(int postId, String caption) =>
       _store.editPost(postId, caption);
 
   @override
-  void removePost(int postId) => _store.removePost(postId);
+  Future<void> removePost(int postId) => _store.removePost(postId);
 
   @override
-  void toggleLike(int postId) => _store.toggleLike(postId);
+  Future<void> toggleLike(int postId) => _store.toggleLike(postId);
+
+  @override
+  Future<void> addLike(int postId) => _store.addLike(postId);
+
+  @override
+  Future<void> removeLike(int postId) => _store.removeLike(postId);
 
   @override
   List<PostComment> comments(int postId) => _store.comments(postId);

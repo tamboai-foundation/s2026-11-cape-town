@@ -31,6 +31,7 @@ import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toInstant
 import kotlinx.datetime.toLocalDateTime
+import java.io.File
 import java.security.SecureRandom
 import java.util.Base64
 import javax.crypto.SecretKeyFactory
@@ -46,6 +47,8 @@ object NGomaTm {
 
     private var started = false
     @Volatile
+    private var appFilesDir: File? = null
+    @Volatile
     private var allowEphemeralSessionInProcess = false
     private val random = SecureRandom()
     private val emailRegex = Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")
@@ -54,6 +57,7 @@ object NGomaTm {
     fun start(app: Application) {
         if (started) return
         started = true
+        appFilesDir = app.filesDir
 
         TModeler
             .start()
@@ -126,6 +130,48 @@ object NGomaTm {
         }
     }
 
+    fun persistLocalMedia(sourcePath: String, folder: String): String {
+        val clean = sourcePath.trim()
+        if (clean.isEmpty() || clean.startsWith("http://") || clean.startsWith("https://")) {
+            return clean
+        }
+        val source = File(clean)
+        if (!source.exists() || !source.isFile) return clean
+        val baseDir = appFilesDir ?: return clean
+        val targetDir = File(baseDir, "ngoma_media/$folder").apply { mkdirs() }
+        val targetDirCanonical = runCatching { targetDir.canonicalPath }.getOrNull()
+        val sourceCanonical = runCatching { source.canonicalPath }.getOrNull()
+        if (targetDirCanonical != null && sourceCanonical != null &&
+            sourceCanonical.startsWith("$targetDirCanonical${File.separator}")
+        ) {
+            return clean
+        }
+        val safeName = source.name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifEmpty { "media" }
+        val dest = File(targetDir, "${System.currentTimeMillis()}_$safeName")
+        return runCatching {
+            source.copyTo(dest, overwrite = true)
+            dest.absolutePath
+        }.getOrDefault(clean)
+    }
+
+    context(_: TmsScope)
+    fun deleteManagedMediaIfUnreferenced(path: String, excludingPostId: Long? = null) {
+        val clean = path.trim()
+        if (clean.isEmpty()) return
+        val baseDir = appFilesDir ?: return
+        val managedRoot = runCatching { File(baseDir, "ngoma_media").canonicalPath }.getOrNull() ?: return
+        val target = File(clean)
+        val targetCanonical = runCatching { target.canonicalPath }.getOrNull() ?: return
+        if (!targetCanonical.startsWith("$managedRoot${File.separator}")) return
+        val stillUsedByPost = Publication.tms.all().any {
+            it._id_ != excludingPostId && it.mediaPath_ == clean
+        }
+        val stillUsedByMsg = Message.tms.all().any { it.mediaPath_ == clean }
+        if (!stillUsedByPost && !stillUsedByMsg) {
+            runCatching { target.delete() }
+        }
+    }
+
     fun hashPassword(password: String): String {
         val salt = ByteArray(16)
         random.nextBytes(salt)
@@ -186,6 +232,8 @@ object NGomaTm {
 
     context(_: TmsScope)
     fun deletePublicationCascade(post: Publication) {
+        val oldMedia = post.mediaPath_
+        val postId = post._id_
         val l = Like.tms.lambda
         Like.tms.with(l).lazy().filter(l.publication eq post).build().forEach { it.delete() }
 
@@ -196,6 +244,7 @@ object NGomaTm {
         }
         comments.forEach { it.delete() }
         post.delete()
+        deleteManagedMediaIfUnreferenced(oldMedia, excludingPostId = postId)
     }
 
     context(_: TmsScope)

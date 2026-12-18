@@ -25,12 +25,16 @@ abstract class VideoBridge implements Listenable {
   /// Fil d'actualité : toutes les publications, la plus récente en premier.
   List<VideoPost> feed();
   List<VideoPost> userPosts(int userId);
-  VideoPost publish({required String caption, String? mediaPath});
-  void editPost(int postId, String caption);
-  void removePost(int postId);
+  Future<List<VideoPost>> getFeed();
+  Future<List<VideoPost>> getPostsByUser(int userId);
+  Future<VideoPost> publish({required String caption, String? mediaPath});
+  Future<void> editPost(int postId, String caption);
+  Future<void> removePost(int postId);
 
   /// Aime ou n'aime plus (bascule) pour l'utilisateur connecté.
-  void toggleLike(int postId);
+  Future<void> toggleLike(int postId);
+  Future<void> addLike(int postId);
+  Future<void> removeLike(int postId);
   List<PostComment> comments(int postId);
   void addComment(int postId, String text, {int? parentId});
   void editComment(int commentId, String text);

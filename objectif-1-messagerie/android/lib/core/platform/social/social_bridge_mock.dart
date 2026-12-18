@@ -129,7 +129,13 @@ class VideoBridgeMock extends ChangeNotifier implements VideoBridge {
       feed().where((p) => p.authorId == userId).toList();
 
   @override
-  VideoPost publish({required String caption, String? mediaPath}) {
+  Future<List<VideoPost>> getFeed() async => feed();
+
+  @override
+  Future<List<VideoPost>> getPostsByUser(int userId) async => userPosts(userId);
+
+  @override
+  Future<VideoPost> publish({required String caption, String? mediaPath}) async {
     final post = VideoPost(
       id: _next++,
       authorId: mockMeId,
@@ -150,20 +156,32 @@ class VideoBridgeMock extends ChangeNotifier implements VideoBridge {
   }
 
   @override
-  void editPost(int postId, String caption) =>
+  Future<void> editPost(int postId, String caption) async =>
       _patchPost(postId, (p) => p.copyWith(caption: caption.trim(), edited: true));
 
   @override
-  void removePost(int postId) {
+  Future<void> removePost(int postId) async {
     _posts.removeWhere((p) => p.id == postId);
     _notes.removeWhere((c) => c.postId == postId);
     notifyListeners();
   }
 
   @override
-  void toggleLike(int postId) => _patchPost(postId, (p) {
+  Future<void> toggleLike(int postId) async => _patchPost(postId, (p) {
     final likes = {...p.likes};
     if (!likes.add(mockMeId)) likes.remove(mockMeId);
+    return p.copyWith(likes: likes);
+  });
+
+  @override
+  Future<void> addLike(int postId) async => _patchPost(postId, (p) {
+    final likes = {...p.likes, mockMeId};
+    return p.copyWith(likes: likes);
+  });
+
+  @override
+  Future<void> removeLike(int postId) async => _patchPost(postId, (p) {
+    final likes = {...p.likes}..remove(mockMeId);
     return p.copyWith(likes: likes);
   });
 
