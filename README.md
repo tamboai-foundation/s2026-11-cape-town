@@ -32,3 +32,4 @@ Posez vos questions à votre Team Lead, puis à la formation (contact@tamboai.co
 - Test Git : Preet Raj
 - Test Git : Nouhaila El Ghordani
 - Test Git : Justin MABIALA MABIALA
+- Test Git : Hillary LAMISSI
